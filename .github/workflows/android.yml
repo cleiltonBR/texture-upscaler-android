@@ -1,0 +1,76 @@
+name: Android (Fase 0)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: temurin
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK 27 and CMake 3.22.1
+        run: |
+          sdkmanager "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Download NCNN prebuilt (Tencent/ncnn 20261020, android-vulkan)
+        run: |
+          cd app/src/main/cpp/ncnn
+          curl -L -o ncnn-20261020-android-vulkan.zip \
+            https://github.com/Tencent/ncnn/releases/download/20261020/ncnn-20261020-android-vulkan.zip
+          unzip -o -q ncnn-20261020-android-vulkan.zip
+
+      - name: Download Real-ESRGAN x4plus model (official ncnn-vulkan zip)
+        run: |
+          curl -L -o /tmp/realesrgan-ncnn-vulkan.zip \
+            https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip
+          echo "e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96  /tmp/realesrgan-ncnn-vulkan.zip" | sha256sum -c -
+          mkdir -p /tmp/realesrgan-ncnn && unzip -o -q /tmp/realesrgan-ncnn-vulkan.zip -d /tmp/realesrgan-ncnn
+          PARAM=$(find /tmp/realesrgan-ncnn -name 'realesrgan-x4plus.param' | head -1)
+          BIN=$(find /tmp/realesrgan-ncnn -name 'realesrgan-x4plus.bin' | head -1)
+          test -n "$PARAM" && test -n "$BIN"
+          mkdir -p app/src/main/assets
+          cp "$PARAM" "$BIN" app/src/main/assets/
+          echo "modelo copiado para assets: $PARAM $BIN"
+
+      - name: Decode reference texture into assets
+        run: |
+          mkdir -p app/src/main/assets
+          base64 -d models/realesrgan-x4plus/referencia_512.png.b64 > app/src/main/assets/referencia_512.png
+          sha256sum app/src/main/assets/referencia_512.png
+
+      - name: Download Gradle wrapper jar (not in repo)
+        run: |
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            curl -L -o gradle/wrapper/gradle-wrapper.jar \
+              https://raw.githubusercontent.com/gradle/gradle/v8.9.0/gradle/wrapper/gradle-wrapper.jar
+          fi
+          ls -l gradle/wrapper/
+
+      - name: Check assets before build
+        run: |
+          ls -l app/src/main/assets/
+          test -f app/src/main/assets/realesrgan-x4plus.bin
+          test -f app/src/main/assets/realesrgan-x4plus.param
+          test -f app/src/main/assets/referencia_512.png
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: upscaler-fase0-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
