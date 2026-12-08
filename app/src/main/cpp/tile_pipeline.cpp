@@ -5,9 +5,12 @@
 
 namespace upscaler {
 
-int adaptive_tile_size(int64_t total_ram_bytes) {
-    const int64_t six_gib = 6LL * 1024 * 1024 * 1024;
-    return total_ram_bytes >= six_gib ? 512 : 256;
+int adaptive_tile_size(int64_t /*total_ram_bytes*/) {
+    // Fase 0, correção pós-teste no aparelho: tile fixo de 256 px. O tile
+    // de 512 px em FP16/Vulkan no RRDB de 23 blocos estourou (suspeita) a
+    // memória da GPU do Red Magic 11 Air; o pipeline já foi testado em
+    // host com tile 256 sem costura.
+    return 256;
 }
 
 bool upscale_rgb_tiled(

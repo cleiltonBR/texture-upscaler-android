@@ -15,7 +15,9 @@
 #include <android/log.h>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <sys/resource.h>
@@ -44,11 +46,36 @@ std::string g_output_blob = "output";
 // load_model(const unsigned char*) apenas REFERENCIA os pesos: o buffer do
 // .bin precisa ficar vivo enquanto a rede estiver carregada.
 std::vector<uint8_t> g_bin_data;
+// Cópias guardadas do .param/.bin para recarregar a rede no fallback CPU.
+std::vector<uint8_t> g_param_stored;
+std::vector<uint8_t> g_bin_stored;
 
 long g_last_time_ms = 0;
 long g_last_peak_mb = 0;
 int g_last_tile_size = 0;
 bool g_last_used_vulkan = false;
+bool g_last_cpu_fallback = false;
+
+// Último erro detalhado, legível na tela (ver nativeGetLastError). Cada
+// estágio do pipeline registra aqui onde falhou, para o teste no aparelho
+// não depender de logcat.
+std::string g_last_error;
+
+void set_error(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    g_last_error = buf;
+    LOGE("%s", buf);
+}
+
+void clear_error() { g_last_error.clear(); }
+
+// Definido abaixo, junto ao carregamento do modelo; declarado aqui porque
+// upscale_rgba (fallback CPU) o chama antes da definição.
+bool reload_model_cpu();
 
 long peak_rss_mb() {
     struct rusage ru;
@@ -83,8 +110,11 @@ bool run_tile_once(const ncnn::Mat& in, const char* input_name,
         return false;
     }
     if (out.w != w * kScale || out.h != h * kScale || out.c != 3) {
-        LOGE("saida inesperada: %dx%dx%d (esperado %dx%dx3)",
-             out.w, out.h, out.c, w * kScale, h * kScale);
+        set_error(
+            "saida inesperada do extractor: %dx%dx%d (esperado %dx%dx3, "
+            "tile %dx%d, blobs %s->%s)",
+            out.w, out.h, out.c, w * kScale, h * kScale, w, h, input_name,
+            output_name);
         return false;
     }
 
@@ -139,16 +169,20 @@ bool run_tile_rgb(const uint8_t* rgb, int w, int h,
             }
         }
     }
-    LOGE("falha no tile (nenhum par de blobs funcionou)");
+    set_error(
+        "extractor falhou em todos os pares de blobs (tentados input.1 / "
+        "input.0 / input x output / output.0; tile %dx%d, vulkan=%d, "
+        "gpus=%d)",
+        w, h, g_use_vulkan ? 1 : 0, ncnn::get_gpu_count());
     return false;
 }
 
 // Pipeline completo RGBA -> RGBA 4x. Retorna false em erro.
-bool upscale_rgba(const uint8_t* rgba_in, int width, int height,
-                  bool has_alpha, int64_t total_ram_bytes,
-                  std::vector<uint8_t>& rgba_out) {
+bool upscale_rgba_once(const uint8_t* rgba_in, int width, int height,
+                       bool has_alpha, int64_t total_ram_bytes,
+                       std::vector<uint8_t>& rgba_out) {
     if (!g_model_loaded) {
-        LOGE("modelo nao carregado");
+        set_error("modelo nao carregado (loadModel nao chamado ou falhou)");
         return false;
     }
     const auto t0 = std::chrono::steady_clock::now();
@@ -179,7 +213,9 @@ bool upscale_rgba(const uint8_t* rgba_in, int width, int height,
                 return run_tile_rgb(t, w, h, o);
             },
             rgb_out)) {
-        LOGE("falha no upscale RGB");
+        const std::string detail = g_last_error;
+        set_error("upscale RGB falhou (tile=%d, vulkan=%d): %s", tile,
+                  g_use_vulkan ? 1 : 0, detail.c_str());
         return false;
     }
 
@@ -199,7 +235,9 @@ bool upscale_rgba(const uint8_t* rgba_in, int width, int height,
                     return run_tile_rgb(t, w, h, o);
                 },
                 gray_out)) {
-            LOGE("falha no upscale do alfa");
+            const std::string detail = g_last_error;
+            set_error("upscale do alfa falhou (tile=%d, vulkan=%d): %s",
+                      tile, g_use_vulkan ? 1 : 0, detail.c_str());
             return false;
         }
         const size_t out_npix = npix * kScale * kScale;
@@ -225,29 +263,71 @@ bool upscale_rgba(const uint8_t* rgba_in, int width, int height,
     g_last_time_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
     g_last_peak_mb = peak_rss_mb();
+    clear_error();
     LOGI("upscale concluido em %ld ms, pico RSS %ld MB",
          g_last_time_ms, g_last_peak_mb);
     return true;
 }
 
-bool load_model_from_memory(const uint8_t* param, size_t param_size,
-                            const uint8_t* bin, size_t bin_size) {
-    if (g_model_loaded) {
-        g_net.clear();
-        g_model_loaded = false;
-        g_bin_data.clear();
+// Wrapper com fallback CPU: se a inferência Vulkan falhar, recarrega a
+// rede sem Vulkan/FP16 a partir do .param/.bin guardados e tenta de novo.
+// O Red Magic 11 Air falhou no upscale Vulkan na Fase 0 sem logcat, e o
+// tile 512 em FP16/Vulkan no RRDB de 23 blocos é o maior suspeito de
+// estouro de memória da GPU — o fallback deixa o teste avançar em CPU.
+bool upscale_rgba(const uint8_t* rgba_in, int width, int height,
+                  bool has_alpha, int64_t total_ram_bytes,
+                  std::vector<uint8_t>& rgba_out) {
+    g_last_cpu_fallback = false;
+    if (upscale_rgba_once(rgba_in, width, height, has_alpha,
+                          total_ram_bytes, rgba_out)) {
+        return true;
     }
+    if (!g_use_vulkan) {
+        return false;  // já estava em CPU: não há para onde cair.
+    }
+    const std::string vulkan_error = g_last_error;
+    LOGI("upscale Vulkan falhou; tentando fallback CPU (erro: %s)",
+         vulkan_error.c_str());
+    if (!reload_model_cpu()) {
+        set_error("Vulkan falhou (%s); fallback CPU falhou ao recarregar: "
+                  "%s",
+                  vulkan_error.c_str(), g_last_error.c_str());
+        return false;
+    }
+    if (upscale_rgba_once(rgba_in, width, height, has_alpha,
+                          total_ram_bytes, rgba_out)) {
+        g_last_cpu_fallback = true;
+        g_last_used_vulkan = false;
+        LOGI("upscale concluido via CPU apos fallback Vulkan");
+        return true;
+    }
+    set_error("Vulkan falhou (%s); CPU tambem falhou: %s",
+              vulkan_error.c_str(), g_last_error.c_str());
+    return false;
+}
+
+// Carrega a rede a partir dos buffers guardados, com ou sem Vulkan.
+// load_param_mem retorna 0 em sucesso; load_model(const unsigned char*)
+// retorna os bytes consumidos do .bin (0 = falha).
+bool load_model_with_mode(bool use_vulkan) {
+    g_net.clear();
+    g_model_loaded = false;
 
     // O .param é texto; load_param_mem espera buffer terminado em '\0'.
-    std::string param_text(reinterpret_cast<const char*>(param), param_size);
-    if (g_net.load_param_mem(param_text.c_str()) != 0) {
-        LOGE("falha ao carregar .param");
+    std::string param_text(reinterpret_cast<const char*>(g_param_stored.data()),
+                           g_param_stored.size());
+    const int param_rc = g_net.load_param_mem(param_text.c_str());
+    if (param_rc != 0) {
+        set_error("load .param falhou (rc=%d, param=%zu bytes)", param_rc,
+                  g_param_stored.size());
         return false;
     }
     // load_model apenas referencia os pesos: guardar o buffer em global.
-    g_bin_data.assign(bin, bin + bin_size);
-    if (g_net.load_model(g_bin_data.data()) == 0) {
-        LOGE("falha ao carregar .bin");
+    g_bin_data.assign(g_bin_stored.begin(), g_bin_stored.end());
+    const size_t bin_consumed = g_net.load_model(g_bin_data.data());
+    if (bin_consumed == 0) {
+        set_error("load .bin falhou (0 bytes consumidos, bin=%zu bytes)",
+                  g_bin_stored.size());
         g_net.clear();
         g_bin_data.clear();
         return false;
@@ -259,21 +339,48 @@ bool load_model_from_memory(const uint8_t* param, size_t param_size,
     g_input_blob = "input.1";
     g_output_blob = "output";
 
-    g_use_vulkan = ensure_gpu_instance();
+    g_use_vulkan = use_vulkan && ensure_gpu_instance();
     g_net.opt.use_vulkan_compute = g_use_vulkan;
     if (g_use_vulkan) {
         g_net.opt.use_fp16_packed = true;
         g_net.opt.use_fp16_storage = true;
         g_net.opt.use_fp16_arithmetic = true;
+    } else {
+        g_net.opt.use_fp16_packed = false;
+        g_net.opt.use_fp16_storage = false;
+        g_net.opt.use_fp16_arithmetic = false;
     }
     // CPU fallback: threads padrão do ncnn (núcleos disponíveis).
     g_net.opt.use_winograd_convolution = true;
     g_net.opt.use_sgemm_convolution = true;
 
     g_model_loaded = true;
-    LOGI("modelo carregado (input=%s output=%s vulkan=%d)",
-         g_input_blob.c_str(), g_output_blob.c_str(), g_use_vulkan ? 1 : 0);
+    clear_error();
+    LOGI("modelo carregado (param rc=0, bin=%zu de %zu bytes consumidos, "
+         "input=%s output=%s vulkan=%d gpus=%d)",
+         bin_consumed, g_bin_stored.size(), g_input_blob.c_str(),
+         g_output_blob.c_str(), g_use_vulkan ? 1 : 0,
+         ncnn::get_gpu_count());
     return true;
+}
+
+// Recarrega a rede em CPU (sem Vulkan, sem FP16) a partir do .param/.bin
+// guardados em memória. Usado pelo fallback quando o upscale Vulkan falha.
+bool reload_model_cpu() {
+    if (g_param_stored.empty() || g_bin_stored.empty()) {
+        set_error("fallback CPU impossivel: .param/.bin nao guardados");
+        return false;
+    }
+    LOGI("fallback CPU: recarregando rede sem Vulkan/FP16");
+    return load_model_with_mode(false);
+}
+
+bool load_model_from_memory(const uint8_t* param, size_t param_size,
+                            const uint8_t* bin, size_t bin_size) {
+    // Guardar cópias: o fallback CPU recarrega a rede a partir delas.
+    g_param_stored.assign(param, param + param_size);
+    g_bin_stored.assign(bin, bin + bin_size);
+    return load_model_with_mode(ensure_gpu_instance());
 }
 
 std::vector<uint8_t> jbytearray_to_vector(JNIEnv* env, jbyteArray arr) {
@@ -302,7 +409,12 @@ jboolean nativeLoadModel(JNIEnv* env, jobject /*thiz*/, jbyteArray param,
                          jbyteArray bin) {
     std::vector<uint8_t> param_v = jbytearray_to_vector(env, param);
     std::vector<uint8_t> bin_v = jbytearray_to_vector(env, bin);
-    if (param_v.empty() || bin_v.empty()) return JNI_FALSE;
+    if (param_v.empty() || bin_v.empty()) {
+        set_error("nativeLoadModel: .param ou .bin vazio (param=%zu bytes, "
+                  "bin=%zu bytes)",
+                  param_v.size(), bin_v.size());
+        return JNI_FALSE;
+    }
     return load_model_from_memory(param_v.data(), param_v.size(),
                                   bin_v.data(), bin_v.size())
                ? JNI_TRUE
@@ -314,7 +426,9 @@ jbyteArray nativeUpscaleImage(JNIEnv* env, jobject /*thiz*/, jbyteArray rgba,
                               jlong total_ram_bytes) {
     std::vector<uint8_t> in = jbytearray_to_vector(env, rgba);
     if (in.size() != static_cast<size_t>(width) * height * 4) {
-        LOGE("nativeUpscaleImage: tamanho RGBA invalido");
+        set_error("nativeUpscaleImage: tamanho RGBA invalido (%zu bytes, "
+                  "esperado %dx%dx4)",
+                  in.size(), width, height);
         return nullptr;
     }
     std::vector<uint8_t> out;
@@ -364,7 +478,7 @@ jbyteArray nativeUpscalePng(JNIEnv* env, jobject /*thiz*/, jbyteArray png,
     std::vector<uint8_t> rgba;
     if (!upscaler::decode_png_to_rgba(in.data(), in.size(), w, h, has_alpha,
                                       rgba)) {
-        LOGE("nativeUpscalePng: PNG invalido");
+        set_error("nativeUpscalePng: PNG invalido (%zu bytes)", in.size());
         return nullptr;
     }
     std::vector<uint8_t> out_rgba;
@@ -375,6 +489,9 @@ jbyteArray nativeUpscalePng(JNIEnv* env, jobject /*thiz*/, jbyteArray png,
     std::vector<uint8_t> out_png;
     if (!upscaler::encode_png_from_rgba(out_rgba.data(), w * kScale,
                                         h * kScale, out_png)) {
+        set_error("nativeUpscalePng: falha ao codificar PNG de saida "
+                  "(%dx%d)",
+                  w * kScale, h * kScale);
         return nullptr;
     }
     return vector_to_jbytearray(env, out_png);
@@ -388,6 +505,12 @@ jboolean nativeGetLastUsedVulkan(JNIEnv*, jobject) {
 }
 jboolean nativeIsVulkanAvailable(JNIEnv*, jobject) {
     return ensure_gpu_instance() ? JNI_TRUE : JNI_FALSE;
+}
+jstring nativeGetLastError(JNIEnv* env, jobject) {
+    return env->NewStringUTF(g_last_error.c_str());
+}
+jboolean nativeGetLastCpuFallback(JNIEnv*, jobject) {
+    return g_last_cpu_fallback ? JNI_TRUE : JNI_FALSE;
 }
 
 const JNINativeMethod kMethods[] = {
@@ -409,6 +532,10 @@ const JNINativeMethod kMethods[] = {
      reinterpret_cast<void*>(nativeGetLastUsedVulkan)},
     {"nativeIsVulkanAvailable", "()Z",
      reinterpret_cast<void*>(nativeIsVulkanAvailable)},
+    {"nativeGetLastError", "()Ljava/lang/String;",
+     reinterpret_cast<void*>(nativeGetLastError)},
+    {"nativeGetLastCpuFallback", "()Z",
+     reinterpret_cast<void*>(nativeGetLastCpuFallback)},
 };
 
 }  // namespace

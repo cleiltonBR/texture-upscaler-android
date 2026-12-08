@@ -60,8 +60,10 @@ class MainActivity : ComponentActivity() {
             val loaded = NcnnEngine.loadModel(this@MainActivity)
             if (!loaded) {
                 withContext(Dispatchers.Main) {
-                    status = "Modelo ainda não disponível: copie realesrgan-x4plus.param/.bin " +
-                        "para app/src/main/assets/ (ver FASE0.md)."
+                    status = "Falha ao carregar modelo: " +
+                        NcnnEngine.lastError.ifBlank {
+                            "sem detalhe (ver logcat: tag UpscalerEngine)"
+                        }
                     busy = false
                 }
                 return@launch
@@ -70,7 +72,10 @@ class MainActivity : ComponentActivity() {
             val result = NcnnEngine.upscale(input, NcnnEngine.totalRamBytes(this@MainActivity))
             withContext(Dispatchers.Main) {
                 if (result == null) {
-                    status = "Falha no upscale (ver logcat: tag UpscalerEngine)."
+                    status = "Falha no upscale: " +
+                        NcnnEngine.lastError.ifBlank {
+                            "sem detalhe (ver logcat: tag UpscalerEngine)"
+                        }
                 } else {
                     outcome = UpscaleOutcome(
                         original = input,
@@ -80,7 +85,12 @@ class MainActivity : ComponentActivity() {
                         tileSize = result.tileSize,
                         usedVulkan = result.usedVulkan,
                     )
-                    status = "Concluído."
+                    status = when {
+                        result.usedVulkan -> "Concluído (Vulkan)."
+                        NcnnEngine.lastCpuFallback ->
+                            "Concluído via CPU — fallback após falha Vulkan."
+                        else -> "Concluído (CPU)."
+                    }
                 }
                 busy = false
             }

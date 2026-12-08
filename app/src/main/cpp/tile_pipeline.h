@@ -8,8 +8,8 @@ namespace upscaler {
 
 // L3 — Pipeline de tiling para o upscale.
 //
-// Tile adaptativo por RAM total do aparelho (decisão da Fase 0):
-//   >= 6 GiB -> tile de 512 px; abaixo -> tile de 256 px.
+// Tile fixo de 256 px (correção pós-teste na Fase 0: o tile de 512 px em
+// FP16/Vulkan estourou — suspeita — a memória da GPU do aparelho).
 // O overlap (16-32 px no espaço de entrada) evita costura visível: cada
 // tile é executado com uma borda extra e a costura usa blending linear
 // nas margens sobrepostas.

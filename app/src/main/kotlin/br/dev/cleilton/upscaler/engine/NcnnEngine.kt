@@ -30,19 +30,31 @@ object NcnnEngine {
     var lastUsedVulkan: Boolean = false
         private set
 
+    /** true quando o último upscale só concluiu via fallback CPU. */
+    var lastCpuFallback: Boolean = false
+        private set
+
+    /** Último erro detalhado do motor nativo (mostrado na tela). */
+    var lastError: String = ""
+        private set
+
     /** Carrega o modelo a partir de assets. Retorna false se faltar arquivo. */
     fun loadModel(context: Context): Boolean {
         val param = try {
             context.assets.open("realesrgan-x4plus.param").readBytes()
         } catch (e: Exception) {
+            lastError = "realesrgan-x4plus.param não encontrado em assets"
             return false
         }
         val bin = try {
             context.assets.open("realesrgan-x4plus.bin").readBytes()
         } catch (e: Exception) {
+            lastError = "realesrgan-x4plus.bin não encontrado em assets"
             return false
         }
-        return nativeLoadModel(param, bin)
+        val ok = nativeLoadModel(param, bin)
+        lastError = if (ok) "" else nativeGetLastError()
+        return ok
     }
 
     /** Amplia [input] por 4x. Retorna null se o motor não estiver carregado. */
@@ -53,7 +65,10 @@ object NcnnEngine {
         input.copyPixelsToBuffer(ByteBuffer.wrap(rgba))
         val hasAlpha = input.hasAlpha()
 
-        val out = nativeUpscaleImage(rgba, w, h, hasAlpha, totalRamBytes) ?: return null
+        val out = nativeUpscaleImage(rgba, w, h, hasAlpha, totalRamBytes) ?: run {
+            lastError = nativeGetLastError()
+            return null
+        }
         val outW = w * 4
         val outH = h * 4
         val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
@@ -61,6 +76,8 @@ object NcnnEngine {
 
         lastTileSize = nativeGetLastTileSize()
         lastUsedVulkan = nativeGetLastUsedVulkan()
+        lastCpuFallback = nativeGetLastCpuFallback()
+        lastError = ""
         return UpscaleResult(
             bitmap = outBitmap,
             timeMs = nativeGetLastTimeMs(),
@@ -111,4 +128,6 @@ object NcnnEngine {
     private external fun nativeGetLastTileSize(): Int
     private external fun nativeGetLastUsedVulkan(): Boolean
     private external fun nativeIsVulkanAvailable(): Boolean
+    private external fun nativeGetLastError(): String
+    private external fun nativeGetLastCpuFallback(): Boolean
 }
