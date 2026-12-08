@@ -6,11 +6,17 @@
 namespace upscaler {
 
 int adaptive_tile_size(int64_t /*total_ram_bytes*/) {
-    // Fase 0, correção pós-teste no aparelho: tile fixo de 256 px. O tile
-    // de 512 px em FP16/Vulkan no RRDB de 23 blocos estourou (suspeita) a
-    // memória da GPU do Red Magic 11 Air; o pipeline já foi testado em
-    // host com tile 256 sem costura.
-    return 256;
+    // Fase 0, correção pós-teste no aparelho: tile fixo de 128 px em CPU.
+    // O tile de 256 px (entrada 288x288 com overlap) crashou o app em
+    // "executando rede" na run #9: no RRDB de 23 blocos, 64 canais, os
+    // workspaces do Winograd/SGEMM (ligados por padrão) x 8 threads
+    // estouram a memória e o sistema mata o processo. Com tile 128 a
+    // entrada máxima é 192x192 (menos da metade da área) e, junto com
+    // Winograd/SGEMM desligados e 4 threads, o pico fica controlado.
+    // O blending/overlap é o mesmo código já testado em host com 256 —
+    // tile menor só gera mais tiles (16 para 512x512). Tile 64 fica de
+    // reserva se 128 ainda pesar.
+    return 128;
 }
 
 bool upscale_rgb_tiled(

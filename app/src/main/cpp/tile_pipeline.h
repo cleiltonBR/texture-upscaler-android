@@ -8,11 +8,12 @@ namespace upscaler {
 
 // L3 — Pipeline de tiling para o upscale.
 //
-// Tile fixo de 256 px (correção pós-teste na Fase 0: o tile de 512 px em
-// FP16/Vulkan estourou — suspeita — a memória da GPU do aparelho).
-// O overlap (16-32 px no espaço de entrada) evita costura visível: cada
-// tile é executado com uma borda extra e a costura usa blending linear
-// nas margens sobrepostas.
+// Tile fixo de 128 px em CPU (correção pós-teste na Fase 0: o tile de
+// 256 px crashou o app em "executando rede" na run #9 — workspaces do
+// Winograd/SGEMM x 8 threads no RRDB estouraram a memória). O overlap
+// (16-32 px no espaço de entrada) evita costura visível: cada tile é
+// executado com uma borda extra e a costura usa blending linear nas
+// margens sobrepostas.
 //
 // run_tile recebe um tile RGB (3 canais intercalados, w x h) e devolve o
 // tile ampliado RGB (w*scale x h*scale). rgb_out recebe a imagem completa

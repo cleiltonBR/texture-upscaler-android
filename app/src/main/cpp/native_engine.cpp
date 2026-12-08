@@ -135,13 +135,17 @@ bool ensure_gpu_instance() {
 // Uma tentativa de execução com um par de nomes de blob. Registra
 // separadamente o rc de input() e de extract() e as dimensões/tipo do Mat
 // de entrada, para a tela dizer se o blob não foi achado ou se o forward
-// da rede falhou. Sem set_light_mode: o código oficial não o usa no
-// extractor do Real-ESRGAN.
+// da rede falhou. Light mode explícito (ver abaixo).
 bool run_tile_once(const ncnn::Mat& in, const char* input_name,
                    const char* output_name, std::vector<uint8_t>& rgb_out,
                    int w, int h) {
     char diag[512];
     ncnn::Extractor ex = g_net.create_extractor();
+    // Light mode explícito: o header do ncnn diz que é o padrão, mas
+    // sem ele os blobs intermediários das 999 camadas do RRDB ficariam
+    // retidos até o fim do tile (GBs em tile grande) — com ele, cada
+    // blob é reciclado assim que todos os consumidores o usam.
+    ex.set_light_mode(true);
     const int input_rc = ex.input(input_name, in);
     if (input_rc != 0) {
         snprintf(diag, sizeof(diag),
@@ -230,6 +234,17 @@ bool run_tile_rgb(const uint8_t* rgb, int w, int h,
     const float mean_vals[3] = {0.f, 0.f, 0.f};
     const float norm_vals[3] = {kInputNorm, kInputNorm, kInputNorm};
     in.substract_mean_normalize(mean_vals, norm_vals);
+    // Validar a entrada antes de entregar ao extractor: um Mat vazio ou
+    // sem 3 canais aqui já seria crash/erro dentro do forward, sem
+    // diagnóstico. O formato (elemsize/elempack) só é registrado — o
+    // ncnn aceita entrada empacotada, então não é motivo de falha.
+    if (in.w <= 0 || in.h <= 0 || in.c != 3 || in.data == nullptr) {
+        set_error("entrada do tile invalida (mat %dx%dx%d, tile %dx%d)",
+                  in.w, in.h, in.c, w, h);
+        return false;
+    }
+    LOGI("tile %dx%d in mat %dx%dx%d elemsize=%zu elempack=%d", w, h,
+         in.w, in.h, in.c, in.elemsize, in.elempack);
 
     static const char* kInputNames[] = {"data", "input.1", "input.0",
                                         "input"};
@@ -295,10 +310,35 @@ bool upscale_rgba_once(const uint8_t* rgba_in, int width, int height,
     }
 
     std::vector<uint8_t> rgb_out;
+    // Marcador por tile: o marcador "executando rede" só dizia a fase.
+    // Agora cada tile grava "executando rede tile i/T (RGB WxH)" antes
+    // de rodar e "... concluido" depois — se o processo morrer no meio,
+    // a tela mostra em qual tile parou. tile_idx conta chamadas de
+    // run_tile_rgb, que são 1 por tile no tiling.
+    const int tiles_total =
+        ((width + tile - 1) / tile) * ((height + tile - 1) / tile);
+    int tile_idx = 0;
+    auto run_tile_marked = [&](const char* pass, const uint8_t* t, int w,
+                               int h, std::vector<uint8_t>& o) {
+        ++tile_idx;
+        char stage[160];
+        snprintf(stage, sizeof(stage),
+                 "executando rede tile %d/%d (%s %dx%d)", tile_idx,
+                 tiles_total, pass, w, h);
+        write_marker(stage);
+        const bool ok = run_tile_rgb(t, w, h, o);
+        if (ok) {
+            snprintf(stage, sizeof(stage),
+                     "executando rede tile %d/%d concluido (%s)", tile_idx,
+                     tiles_total, pass);
+            write_marker(stage);
+        }
+        return ok;
+    };
     if (!upscaler::upscale_rgb_tiled(
             rgb_in.data(), width, height, tile, kOverlap, kScale,
-            [](const uint8_t* t, int w, int h, std::vector<uint8_t>& o) {
-                return run_tile_rgb(t, w, h, o);
+            [&](const uint8_t* t, int w, int h, std::vector<uint8_t>& o) {
+                return run_tile_marked("RGB", t, w, h, o);
             },
             rgb_out)) {
         const std::string detail = g_last_error;
@@ -317,10 +357,12 @@ bool upscale_rgba_once(const uint8_t* rgba_in, int width, int height,
             gray_in[i * 3 + 2] = alpha_in[i];
         }
         std::vector<uint8_t> gray_out;
+        tile_idx = 0;  // o contador recomeça no passe do alfa.
         if (!upscaler::upscale_rgb_tiled(
                 gray_in.data(), width, height, tile, kOverlap, kScale,
-                [](const uint8_t* t, int w, int h, std::vector<uint8_t>& o) {
-                    return run_tile_rgb(t, w, h, o);
+                [&](const uint8_t* t, int w, int h,
+                    std::vector<uint8_t>& o) {
+                    return run_tile_marked("alfa", t, w, h, o);
                 },
                 gray_out)) {
             const std::string detail = g_last_error;
@@ -408,6 +450,37 @@ bool load_model_with_mode(bool use_vulkan) {
     g_model_loaded = false;
     g_loaded_via_asset = false;
 
+    // Configurar opt ANTES de carregar a rede: o header do ncnn
+    // (option.h) diz que use_winograd_convolution / use_sgemm_convolution
+    // devem ser definidos antes de load_param/load_model — o código
+    // anterior só configurava opt depois do load.
+    g_use_vulkan = use_vulkan && ensure_gpu_instance();
+    g_net.opt.use_vulkan_compute = g_use_vulkan;
+    if (g_use_vulkan) {
+        // Igual ao construtor do RealESRGAN oficial (realesrgan.cpp):
+        // fp16 packed/storage sim, mas fp16 ARITHMETIC NÃO (false) — o
+        // código anterior usava true, divergência corrigida aqui. int8
+        // fica desligado: o .bin é FP16 e o caminho int8 do oficial só
+        // existe para o preproc/postproc em shader, que não usamos.
+        g_net.opt.use_fp16_packed = true;
+        g_net.opt.use_fp16_storage = true;
+        g_net.opt.use_fp16_arithmetic = false;
+    } else {
+        // CPU, Fase 0: sem Winograd e sem SGEMM. Os dois são "may
+        // consume more memory" (option.h) e ficam ligados por padrão;
+        // num tile de 288x288 com 64 canais e 8 threads, os workspaces
+        // deles estouram a memória e o sistema mata o app dentro do
+        // forward — o crash da run #9 em "executando rede". Convolução
+        // direta é mais lenta, mas não aloca workspace grande. Threads
+        // limitadas a 4 para limitar o workspace simultâneo.
+        g_net.opt.use_fp16_packed = false;
+        g_net.opt.use_fp16_storage = false;
+        g_net.opt.use_fp16_arithmetic = false;
+        g_net.opt.use_winograd_convolution = false;
+        g_net.opt.use_sgemm_convolution = false;
+        g_net.opt.num_threads = 4;
+    }
+
     bool loaded = false;
     if (g_asset_mgr != nullptr) {
         const int param_rc =
@@ -456,27 +529,9 @@ bool load_model_with_mode(bool use_vulkan) {
     // Blob de entrada do export oficial: "data" (a camada se chama
     // "input.1"); a saída é "output". O par é detectado por tentativa em
     // run_tile_rgb(); o padrão aqui é o do export oficial.
+    // (opt já foi configurado no início desta função, antes do load.)
     g_input_blob = "data";
     g_output_blob = "output";
-
-    g_use_vulkan = use_vulkan && ensure_gpu_instance();
-    g_net.opt.use_vulkan_compute = g_use_vulkan;
-    if (g_use_vulkan) {
-        // Igual ao construtor do RealESRGAN oficial (realesrgan.cpp):
-        // fp16 packed/storage sim, mas fp16 ARITHMETIC NÃO (false) — o
-        // código anterior usava true, divergência corrigida aqui. int8
-        // fica desligado: o .bin é FP16 e o caminho int8 do oficial só
-        // existe para o preproc/postproc em shader, que não usamos.
-        g_net.opt.use_fp16_packed = true;
-        g_net.opt.use_fp16_storage = true;
-        g_net.opt.use_fp16_arithmetic = false;
-    } else {
-        g_net.opt.use_fp16_packed = false;
-        g_net.opt.use_fp16_storage = false;
-        g_net.opt.use_fp16_arithmetic = false;
-    }
-    // use_winograd_convolution / use_sgemm_convolution: o oficial não os
-    // toca — ficam os padrões do ncnn.
 
     g_model_loaded = true;
     clear_error();
