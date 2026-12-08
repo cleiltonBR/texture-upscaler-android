@@ -10,4 +10,6 @@ data class UpscaleOutcome(
     val peakMemoryMb: Long,
     val tileSize: Int,
     val usedVulkan: Boolean,
+    /** Ampliação escolhida na tela (2 ou 4). */
+    val scale: Int = 4,
 )

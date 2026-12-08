@@ -58,7 +58,8 @@ object NcnnEngine {
     }
 
     /** Amplia [input] por 4x. Retorna null se o motor não estiver carregado. */
-    fun upscale(input: Bitmap, totalRamBytes: Long): UpscaleResult? {
+    fun upscale(input: Bitmap, totalRamBytes: Long, scale: Int = 4): UpscaleResult? {
+        require(scale == 2 || scale == 4) { "Ampliação suportada: 2x ou 4x" }
         val w = input.width
         val h = input.height
         val rgba = ByteArray(w * h * 4)
@@ -71,8 +72,17 @@ object NcnnEngine {
         }
         val outW = w * 4
         val outH = h * 4
-        val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        outBitmap.copyPixelsFromBuffer(ByteBuffer.wrap(out))
+        val outBitmap4x = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        outBitmap4x.copyPixelsFromBuffer(ByteBuffer.wrap(out))
+
+        // O modelo Real-ESRGAN x4plus só faz 4x de verdade: 2x é a saída
+        // 4x reduzida pela metade com filtro (bilinear).
+        val outBitmap = if (scale == 2) {
+            Bitmap.createScaledBitmap(outBitmap4x, w * 2, h * 2, true)
+                .also { outBitmap4x.recycle() }
+        } else {
+            outBitmap4x
+        }
 
         lastTileSize = nativeGetLastTileSize()
         lastUsedVulkan = nativeGetLastUsedVulkan()
@@ -84,6 +94,7 @@ object NcnnEngine {
             peakMemoryMb = nativeGetPeakMemoryMb(),
             tileSize = lastTileSize,
             usedVulkan = lastUsedVulkan,
+            scale = scale,
         )
     }
 
@@ -110,6 +121,8 @@ object NcnnEngine {
         val peakMemoryMb: Long,
         val tileSize: Int,
         val usedVulkan: Boolean,
+        /** Ampliação escolhida na tela (2 ou 4). O motor sempre roda 4x. */
+        val scale: Int = 4,
     )
 
     private external fun nativeLoadModel(param: ByteArray, bin: ByteArray): Boolean

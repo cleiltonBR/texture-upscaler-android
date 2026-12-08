@@ -26,6 +26,8 @@ class MainActivity : ComponentActivity() {
     private var outcome by mutableStateOf<UpscaleOutcome?>(null)
     private var status by mutableStateOf("Carregando…")
     private var busy by mutableStateOf(false)
+    /** Ampliação escolhida na tela (2 ou 4; padrão 4x). */
+    private var scale by mutableStateOf(4)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,6 +46,11 @@ class MainActivity : ComponentActivity() {
                 outcome = outcome,
                 status = status,
                 busy = busy,
+                scale = scale,
+                onScaleChange = { newScale ->
+                    scale = newScale
+                    outcome = null
+                },
                 onUpscaleClick = { runUpscale() },
             )
         }
@@ -68,11 +75,16 @@ class MainActivity : ComponentActivity() {
                 }
                 return@launch
             }
-            withContext(Dispatchers.Main) { status = "Ampliando 512×512 → 2048×2048…" }
-            val result = NcnnEngine.upscale(input, NcnnEngine.totalRamBytes(this@MainActivity))
+            withContext(Dispatchers.Main) {
+                status = "Ampliando ${input.width}×${input.height} → " +
+                    "${input.width * scale}×${input.height * scale} (${scale}x)…"
+            }
+            val result = NcnnEngine.upscale(
+                input, NcnnEngine.totalRamBytes(this@MainActivity), scale,
+            )
             withContext(Dispatchers.Main) {
                 if (result == null) {
-                    status = "Falha no upscale: " +
+                    status = "Falha no upscale (${scale}x): " +
                         NcnnEngine.lastError.ifBlank {
                             "sem detalhe (ver logcat: tag UpscalerEngine)"
                         }
@@ -84,12 +96,13 @@ class MainActivity : ComponentActivity() {
                         peakMemoryMb = result.peakMemoryMb,
                         tileSize = result.tileSize,
                         usedVulkan = result.usedVulkan,
+                        scale = result.scale,
                     )
                     status = when {
-                        result.usedVulkan -> "Concluído (Vulkan)."
+                        result.usedVulkan -> "Concluído ${scale}x (Vulkan)."
                         NcnnEngine.lastCpuFallback ->
-                            "Concluído via CPU — fallback após falha Vulkan."
-                        else -> "Concluído (CPU)."
+                            "Concluído ${scale}x via CPU — fallback após falha Vulkan."
+                        else -> "Concluído ${scale}x (CPU)."
                     }
                 }
                 busy = false
