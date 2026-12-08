@@ -32,6 +32,7 @@ jobs:
 
       - name: Download NCNN prebuilt (Tencent/ncnn 20261020, android-vulkan)
         run: |
+          mkdir -p app/src/main/cpp/ncnn
           cd app/src/main/cpp/ncnn
           curl -L -o ncnn-20261020-android-vulkan.zip \
             https://github.com/Tencent/ncnn/releases/download/20261020/ncnn-20261020-android-vulkan.zip
