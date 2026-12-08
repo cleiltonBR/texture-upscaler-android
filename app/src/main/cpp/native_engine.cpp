@@ -80,6 +80,23 @@ bool g_last_cpu_fallback = false;
 // não depender de logcat.
 std::string g_last_error;
 
+// Marcador de estágio no cache do app (caminho registrado pelo JNI via
+// nativeSetMarkerPath). Antes de cada estágio, o motor grava aqui onde
+// está; ao abrir o app, se o arquivo não disser "concluido", a tela
+// mostra onde a última tentativa parou — mesmo que o processo tenha
+// morrido (crash) sem logcat. Escrita com fflush+fclose imediatos.
+std::string g_marker_path;
+
+void write_marker(const char* stage) {
+    if (g_marker_path.empty()) return;
+    FILE* f = fopen(g_marker_path.c_str(), "w");
+    if (!f) return;
+    fputs(stage, f);
+    fflush(f);
+    fclose(f);
+    LOGI("marcador: %s", stage);
+}
+
 void set_error(const char* fmt, ...) {
     char buf[512];
     va_list ap;
@@ -155,12 +172,40 @@ bool run_tile_once(const ncnn::Mat& in, const char* input_name,
         return false;
     }
 
+    // Normalizar a saída para float32 planar antes de qualquer leitura
+    // de channel(). Com use_fp16_storage (Vulkan) o Mat baixado pode vir
+    // em FP16 (elemsize 2) e/ou empacotado (elempack 4): ler channel()
+    // como float* nesse caso lê o dobro do buffer alocado -> SIGSEGV.
+    // Foi o crash da run #8: o forward passou a funcionar com o blob
+    // "data" e a leitura da saída estourou o heap. extract(Mat&) baixa
+    // o VkMat para CPU, mas a conversão fp16->fp32 não é garantida no
+    // download — por isso a normalização explícita aqui. Se não
+    // normalizar, falhar com erro em vez de crashar.
+    ncnn::Mat out_cpu = out;
+    if (out_cpu.elemsize == 2) {
+        ncnn::Mat tmp;
+        ncnn::cast_float16_to_float32(out_cpu, tmp);
+        out_cpu = tmp;
+    }
+    if (out_cpu.elempack != 1) {
+        ncnn::Mat tmp;
+        ncnn::convert_packing(out_cpu, tmp, 1);
+        out_cpu = tmp;
+    }
+    if (out_cpu.elemsize != 4 || out_cpu.elempack != 1) {
+        set_error(
+            "saida do extractor em formato inesperado (elemsize=%zu "
+            "elempack=%d, tile %dx%d)",
+            out_cpu.elemsize, out_cpu.elempack, w, h);
+        return false;
+    }
+
     // Mat ncnn é planar float [0,1]: converter para RGB intercalado [0,255].
-    rgb_out.resize(static_cast<size_t>(out.w) * out.h * 3);
-    const float* ch0 = out.channel(0);
-    const float* ch1 = out.channel(1);
-    const float* ch2 = out.channel(2);
-    const size_t n = static_cast<size_t>(out.w) * out.h;
+    rgb_out.resize(static_cast<size_t>(out_cpu.w) * out_cpu.h * 3);
+    const float* ch0 = out_cpu.channel(0);
+    const float* ch1 = out_cpu.channel(1);
+    const float* ch2 = out_cpu.channel(2);
+    const size_t n = static_cast<size_t>(out_cpu.w) * out_cpu.h;
     for (size_t i = 0; i < n; ++i) {
         auto clamp255 = [](float v) -> uint8_t {
             v = std::fmin(1.0f, std::fmax(0.0f, v)) * kOutputScale;
@@ -234,6 +279,7 @@ bool upscale_rgba_once(const uint8_t* rgba_in, int width, int height,
     g_last_used_vulkan = g_use_vulkan;
     LOGI("upscale %dx%d tile=%d overlap=%d vulkan=%d",
          width, height, tile, kOverlap, g_use_vulkan ? 1 : 0);
+    write_marker("executando rede");
 
     const size_t npix = static_cast<size_t>(width) * height;
 
@@ -290,6 +336,7 @@ bool upscale_rgba_once(const uint8_t* rgba_in, int width, int height,
     }
 
     // Recombinar.
+    write_marker("recombinando saida");
     const int out_w = width * kScale;
     const int out_h = height * kScale;
     rgba_out.resize(static_cast<size_t>(out_w) * out_h * 4);
@@ -306,6 +353,7 @@ bool upscale_rgba_once(const uint8_t* rgba_in, int width, int height,
         std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
     g_last_peak_mb = peak_rss_mb();
     clear_error();
+    write_marker("concluido");
     LOGI("upscale concluido em %ld ms, pico RSS %ld MB",
          g_last_time_ms, g_last_peak_mb);
     return true;
@@ -313,9 +361,9 @@ bool upscale_rgba_once(const uint8_t* rgba_in, int width, int height,
 
 // Wrapper com fallback CPU: se a inferência Vulkan falhar, recarrega a
 // rede sem Vulkan/FP16 a partir do .param/.bin guardados e tenta de novo.
-// O Red Magic 11 Air falhou no upscale Vulkan na Fase 0 sem logcat, e o
-// tile 512 em FP16/Vulkan no RRDB de 23 blocos é o maior suspeito de
-// estouro de memória da GPU — o fallback deixa o teste avançar em CPU.
+// Desde a run #8 a Fase 0 roda em CPU por padrão (ver
+// load_model_from_memory): o caminho Vulkan só é usado se for reativado
+// explicitamente. O fallback fica como rede de segurança.
 bool upscale_rgba(const uint8_t* rgba_in, int width, int height,
                   bool has_alpha, int64_t total_ram_bytes,
                   std::vector<uint8_t>& rgba_out) {
@@ -432,6 +480,7 @@ bool load_model_with_mode(bool use_vulkan) {
 
     g_model_loaded = true;
     clear_error();
+    write_marker("modelo carregado");
     LOGI("modelo carregado (via=%s input=%s output=%s vulkan=%d gpus=%d)",
          g_loaded_via_asset ? "AAsset" : "memoria", g_input_blob.c_str(),
          g_output_blob.c_str(), g_use_vulkan ? 1 : 0,
@@ -455,7 +504,13 @@ bool load_model_from_memory(const uint8_t* param, size_t param_size,
     // Guardar cópias: o fallback CPU recarrega a rede a partir delas.
     g_param_stored.assign(param, param + param_size);
     g_bin_stored.assign(bin, bin + bin_size);
-    return load_model_with_mode(ensure_gpu_instance());
+    // CPU por padrão na Fase 0: a run #8 crashou no upscale Vulkan assim
+    // que o forward passou a funcionar (blob "data"), e a saída em FP16
+    // (elemsize 2 / elempack 4) lida como float* estoura o heap. Em CPU
+    // a saída já é float32 planar e o caminho é o mais testado do ncnn.
+    // O Vulkan fica desligado até a Fase 0 passar em CPU; a normalização
+    // da saída em run_tile_once protege o caminho Vulkan se ele voltar.
+    return load_model_with_mode(false);
 }
 
 std::vector<uint8_t> jbytearray_to_vector(JNIEnv* env, jbyteArray arr) {
@@ -482,6 +537,7 @@ jbyteArray vector_to_jbytearray(JNIEnv* env, const std::vector<uint8_t>& v) {
 
 jboolean nativeLoadModel(JNIEnv* env, jobject /*thiz*/, jbyteArray param,
                          jbyteArray bin) {
+    write_marker("carregando modelo");
     std::vector<uint8_t> param_v = jbytearray_to_vector(env, param);
     std::vector<uint8_t> bin_v = jbytearray_to_vector(env, bin);
     if (param_v.empty() || bin_v.empty()) {
@@ -524,6 +580,7 @@ void nativeSetAssetManager(JNIEnv* env, jobject /*thiz*/,
 jbyteArray nativeUpscaleImage(JNIEnv* env, jobject /*thiz*/, jbyteArray rgba,
                               jint width, jint height, jboolean has_alpha,
                               jlong total_ram_bytes) {
+    write_marker("upscale iniciado");
     std::vector<uint8_t> in = jbytearray_to_vector(env, rgba);
     if (in.size() != static_cast<size_t>(width) * height * 4) {
         set_error("nativeUpscaleImage: tamanho RGBA invalido (%zu bytes, "
@@ -613,6 +670,21 @@ jboolean nativeGetLastCpuFallback(JNIEnv*, jobject) {
     return g_last_cpu_fallback ? JNI_TRUE : JNI_FALSE;
 }
 
+// Registra o caminho do arquivo de marcador de estágio (cache do app).
+// Chamado pelo Kotlin no onCreate, antes de qualquer upscale.
+void nativeSetMarkerPath(JNIEnv* env, jobject /*thiz*/, jstring path) {
+    if (path == nullptr) {
+        g_marker_path.clear();
+        return;
+    }
+    const char* cpath = env->GetStringUTFChars(path, nullptr);
+    if (cpath != nullptr) {
+        g_marker_path = cpath;
+        env->ReleaseStringUTFChars(path, cpath);
+        LOGI("marcador de estagio: %s", g_marker_path.c_str());
+    }
+}
+
 const JNINativeMethod kMethods[] = {
     {"nativeLoadModel", "([B[B)Z",
      reinterpret_cast<void*>(nativeLoadModel)},
@@ -638,6 +710,8 @@ const JNINativeMethod kMethods[] = {
      reinterpret_cast<void*>(nativeGetLastError)},
     {"nativeGetLastCpuFallback", "()Z",
      reinterpret_cast<void*>(nativeGetLastCpuFallback)},
+    {"nativeSetMarkerPath", "(Ljava/lang/String;)V",
+     reinterpret_cast<void*>(nativeSetMarkerPath)},
 };
 
 }  // namespace

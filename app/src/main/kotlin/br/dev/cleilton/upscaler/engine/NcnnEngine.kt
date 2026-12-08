@@ -6,11 +6,13 @@ import android.graphics.Bitmap
 import java.nio.ByteBuffer
 
 /**
- * L3 — Ponte JNI para o motor nativo (NCNN/Vulkan).
+ * L3 — Ponte JNI para o motor nativo (NCNN).
  *
- * Fase 0: carrega o realesrgan-x4plus (FP16, Vulkan com fallback CPU) e amplia
- * uma única imagem RGBA em tiles, com o alfa tratado em passe separado
- * (tons de cinza) no lado nativo.
+ * Fase 0: carrega o realesrgan-x4plus e amplia uma única imagem RGBA em
+ * tiles, com o alfa tratado em passe separado (tons de cinza) no lado
+ * nativo. Desde a run #8 o motor roda em CPU por padrão: o upscale
+ * Vulkan crashou assim que o forward passou a funcionar, e a saída em
+ * FP16 lida como float* estoura o heap (ver native_engine.cpp).
  *
  * O modelo é carregado a partir de assets (realesrgan-x4plus.param/.bin).
  * Se os arquivos ainda não estiverem em assets, [loadModel] retorna false
@@ -20,6 +22,40 @@ object NcnnEngine {
 
     init {
         System.loadLibrary("upscaler_engine")
+    }
+
+    /** Nome do arquivo de marcador de estágio no cache do app. */
+    const val CRASH_MARKER_FILE = "upscaler_crash_marker.txt"
+
+    /** Caminho do arquivo de marcador de estágio no cache do app. */
+    fun crashMarkerPath(context: Context): String =
+        java.io.File(context.cacheDir, CRASH_MARKER_FILE).absolutePath
+
+    /** Registra no nativo onde gravar o marcador de estágio. */
+    fun setMarkerPath(path: String) {
+        try {
+            nativeSetMarkerPath(path)
+        } catch (e: Exception) {
+            lastError = "não foi possível registrar o marcador: ${e.message}"
+        }
+    }
+
+    /**
+     * Lê o marcador deixado por uma sessão anterior. Retorna null se não
+     * houver marcador, se ele disser "concluido" ou se estiver vazio —
+     * ou seja, só retorna algo quando a última tentativa parou no meio
+     * (crash ou fechamento) e vale mostrar na tela onde parou.
+     */
+    fun readCrashMarker(context: Context): String? {
+        val file = java.io.File(context.cacheDir, CRASH_MARKER_FILE)
+        if (!file.exists()) return null
+        val text = try {
+            file.readText().trim()
+        } catch (e: Exception) {
+            return null
+        }
+        if (text.isBlank() || text == "concluido") return null
+        return text
     }
 
     /** Tamanho do tile usado no último upscale (px, lado de entrada). */
@@ -151,4 +187,5 @@ object NcnnEngine {
     private external fun nativeIsVulkanAvailable(): Boolean
     private external fun nativeGetLastError(): String
     private external fun nativeGetLastCpuFallback(): Boolean
+    private external fun nativeSetMarkerPath(path: String)
 }

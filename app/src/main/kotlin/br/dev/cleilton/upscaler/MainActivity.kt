@@ -32,13 +32,30 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Marcador de crash: registra o caminho no nativo e lê se uma
+        // sessão anterior parou no meio de um upscale (crash sem logcat).
+        try {
+            NcnnEngine.setMarkerPath(NcnnEngine.crashMarkerPath(this))
+        } catch (e: Exception) {
+            // Sem marcador: o app continua normal, só sem o diagnóstico.
+        }
+        val lastStop = try {
+            NcnnEngine.readCrashMarker(this)
+        } catch (e: Exception) {
+            null
+        }
+
         original = try {
             assets.open("referencia_512.png").use { BitmapFactory.decodeStream(it) }
         } catch (e: Exception) {
             status = "Erro: referencia_512.png não encontrada em assets."
             null
         }
-        status = "Modelo: verificando assets…"
+        status = if (lastStop != null) {
+            "Última tentativa parou em: $lastStop."
+        } else {
+            "Modelo: verificando assets…"
+        }
 
         setContent {
             MainScreen(
