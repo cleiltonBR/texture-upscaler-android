@@ -12,6 +12,8 @@
 
 #include <jni.h>
 
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
 #include <android/log.h>
 #include <chrono>
 #include <cmath>
@@ -41,7 +43,13 @@ constexpr float kOutputScale = 255.0f;       // [0,1] -> [0,255]
 ncnn::Net g_net;
 bool g_model_loaded = false;
 bool g_use_vulkan = false;
-std::string g_input_blob = "input.1";
+// CAUSA RAIZ da falha no aparelho (run #7): o blob de entrada do export
+// oficial NÃO é "input.1". No .param, "Input input.1 0 1 data" significa:
+// a CAMADA se chama "input.1" e o BLOB que ela produz se chama "data".
+// O código oficial (realesrgan.cpp) usa ex.input("data") /
+// ex.extract("output"). O motor tentava "input.1"/"input.0"/"input" e o
+// ex.input() retornava -1 em todos — em Vulkan E em CPU.
+std::string g_input_blob = "data";
 std::string g_output_blob = "output";
 // load_model(const unsigned char*) apenas REFERENCIA os pesos: o buffer do
 // .bin precisa ficar vivo enquanto a rede estiver carregada.
@@ -49,6 +57,17 @@ std::vector<uint8_t> g_bin_data;
 // Cópias guardadas do .param/.bin para recarregar a rede no fallback CPU.
 std::vector<uint8_t> g_param_stored;
 std::vector<uint8_t> g_bin_stored;
+// AAssetManager registrado pelo JNI (via NcnnEngine.loadModel): o
+// carregamento do modelo tenta primeiro load_param/load_model por AAsset
+// (o caminho do ncnn para assets) e só usa os buffers em memória se ele
+// falhar. O jobject global mantém o AssetManager vivo enquanto o ponteiro
+// nativo estiver guardado.
+AAssetManager* g_asset_mgr = nullptr;
+jobject g_asset_mgr_java = nullptr;
+bool g_loaded_via_asset = false;
+// Diagnóstico fino do último tile: rc separado de input()/extract() e as
+// dimensões/tipo do Mat de entrada (ver run_tile_once).
+std::string g_last_tile_diag;
 
 long g_last_time_ms = 0;
 long g_last_peak_mb = 0;
@@ -96,17 +115,35 @@ bool ensure_gpu_instance() {
     return available;
 }
 
-// Uma tentativa de execução com um par de nomes de blob.
+// Uma tentativa de execução com um par de nomes de blob. Registra
+// separadamente o rc de input() e de extract() e as dimensões/tipo do Mat
+// de entrada, para a tela dizer se o blob não foi achado ou se o forward
+// da rede falhou. Sem set_light_mode: o código oficial não o usa no
+// extractor do Real-ESRGAN.
 bool run_tile_once(const ncnn::Mat& in, const char* input_name,
                    const char* output_name, std::vector<uint8_t>& rgb_out,
                    int w, int h) {
+    char diag[512];
     ncnn::Extractor ex = g_net.create_extractor();
-    ex.set_light_mode(true);
-    if (ex.input(input_name, in) != 0) {
+    const int input_rc = ex.input(input_name, in);
+    if (input_rc != 0) {
+        snprintf(diag, sizeof(diag),
+                 "input('%s') rc=%d (blob nao achado?) | mat %dx%dx%d "
+                 "elemsize=%zu elempack=%d",
+                 input_name, input_rc, in.w, in.h, in.c, in.elemsize,
+                 in.elempack);
+        g_last_tile_diag = diag;
         return false;
     }
     ncnn::Mat out;
-    if (ex.extract(output_name, out) != 0) {
+    const int extract_rc = ex.extract(output_name, out);
+    if (extract_rc != 0) {
+        snprintf(diag, sizeof(diag),
+                 "extract('%s') rc=%d (forward falhou) | input('%s') ok | "
+                 "mat %dx%dx%d elemsize=%zu elempack=%d",
+                 output_name, extract_rc, input_name, in.w, in.h, in.c,
+                 in.elemsize, in.elempack);
+        g_last_tile_diag = diag;
         return false;
     }
     if (out.w != w * kScale || out.h != h * kScale || out.c != 3) {
@@ -137,16 +174,20 @@ bool run_tile_once(const ncnn::Mat& in, const char* input_name,
 }
 
 // Executa a rede em um tile RGB (3 canais intercalados). Saída RGB 4x.
-// Os nomes de blob são detectados por tentativa e memorizados: o export
-// oficial do realesrgan-ncnn-vulkan usa "input.1"/"output"; a conversão
-// pnnx usa "input.0"/"output.0"; "input"/"output" é o último fallback.
+// O blob de entrada do export oficial é "data" (a camada se chama
+// "input.1"); "input.1"/"input.0"/"input" ficam como fallback para
+// modelos convertidos por pnnx, cujo blob pode ter outro nome.
 bool run_tile_rgb(const uint8_t* rgb, int w, int h,
                   std::vector<uint8_t>& rgb_out) {
     ncnn::Mat in = ncnn::Mat::from_pixels(rgb, ncnn::Mat::PIXEL_RGB, w, h);
+    // Média explícita {0,0,0} (o oficial normaliza [0,255]->[0,1] no
+    // shader de preproc; aqui a mesma conta é feita no Mat).
+    const float mean_vals[3] = {0.f, 0.f, 0.f};
     const float norm_vals[3] = {kInputNorm, kInputNorm, kInputNorm};
-    in.substract_mean_normalize(nullptr, norm_vals);
+    in.substract_mean_normalize(mean_vals, norm_vals);
 
-    static const char* kInputNames[] = {"input.1", "input.0", "input"};
+    static const char* kInputNames[] = {"data", "input.1", "input.0",
+                                        "input"};
     static const char* kOutputNames[] = {"output", "output.0"};
 
     // Tentar primeiro o par memorizado (padrão: input.1 -> output).
@@ -170,10 +211,11 @@ bool run_tile_rgb(const uint8_t* rgb, int w, int h,
         }
     }
     set_error(
-        "extractor falhou em todos os pares de blobs (tentados input.1 / "
-        "input.0 / input x output / output.0; tile %dx%d, vulkan=%d, "
-        "gpus=%d)",
-        w, h, g_use_vulkan ? 1 : 0, ncnn::get_gpu_count());
+        "extractor falhou em todos os pares de blobs (tentados data / "
+        "input.1 / input.0 / input x output / output.0; tile %dx%d, "
+        "vulkan=%d, gpus=%d; ultimo: %s)",
+        w, h, g_use_vulkan ? 1 : 0, ncnn::get_gpu_count(),
+        g_last_tile_diag.c_str());
     return false;
 }
 
@@ -307,58 +349,91 @@ bool upscale_rgba(const uint8_t* rgba_in, int width, int height,
 }
 
 // Carrega a rede a partir dos buffers guardados, com ou sem Vulkan.
-// load_param_mem retorna 0 em sucesso; load_model(const unsigned char*)
-// retorna os bytes consumidos do .bin (0 = falha).
+// Tenta primeiro o caminho AAsset do ncnn (load_param/load_model com o
+// AAssetManager registrado pelo JNI) e só usa os buffers em memória se
+// ele falhar — isso elimina alinhamento de buffer e parsing do .param em
+// memória como causa. load_param_mem retorna 0 em sucesso;
+// load_model(const unsigned char*) retorna os bytes consumidos do .bin
+// (0 = falha); load_param/load_model por AAsset retornam 0 em sucesso.
 bool load_model_with_mode(bool use_vulkan) {
     g_net.clear();
     g_model_loaded = false;
+    g_loaded_via_asset = false;
 
-    // O .param é texto; load_param_mem espera buffer terminado em '\0'.
-    std::string param_text(reinterpret_cast<const char*>(g_param_stored.data()),
-                           g_param_stored.size());
-    const int param_rc = g_net.load_param_mem(param_text.c_str());
-    if (param_rc != 0) {
-        set_error("load .param falhou (rc=%d, param=%zu bytes)", param_rc,
-                  g_param_stored.size());
-        return false;
+    bool loaded = false;
+    if (g_asset_mgr != nullptr) {
+        const int param_rc =
+            g_net.load_param(g_asset_mgr, "realesrgan-x4plus.param");
+        const int model_rc =
+            (param_rc == 0)
+                ? g_net.load_model(g_asset_mgr, "realesrgan-x4plus.bin")
+                : -1;
+        if (param_rc == 0 && model_rc == 0) {
+            loaded = true;
+            g_loaded_via_asset = true;
+            LOGI("modelo carregado via AAsset (param rc=0, model rc=0)");
+        } else {
+            LOGI("load via AAsset falhou (param rc=%d, model rc=%d); "
+                 "tentando buffers em memoria",
+                 param_rc, model_rc);
+            g_net.clear();
+        }
     }
-    // load_model apenas referencia os pesos: guardar o buffer em global.
-    g_bin_data.assign(g_bin_stored.begin(), g_bin_stored.end());
-    const size_t bin_consumed = g_net.load_model(g_bin_data.data());
-    if (bin_consumed == 0) {
-        set_error("load .bin falhou (0 bytes consumidos, bin=%zu bytes)",
-                  g_bin_stored.size());
-        g_net.clear();
-        g_bin_data.clear();
-        return false;
+    if (!loaded) {
+        // O .param é texto; load_param_mem espera buffer terminado em '\0'.
+        std::string param_text(
+            reinterpret_cast<const char*>(g_param_stored.data()),
+            g_param_stored.size());
+        const int param_rc = g_net.load_param_mem(param_text.c_str());
+        if (param_rc != 0) {
+            set_error("load .param falhou (rc=%d, param=%zu bytes)",
+                      param_rc, g_param_stored.size());
+            return false;
+        }
+        // load_model apenas referencia os pesos: guardar o buffer em global.
+        g_bin_data.assign(g_bin_stored.begin(), g_bin_stored.end());
+        const size_t bin_consumed = g_net.load_model(g_bin_data.data());
+        if (bin_consumed == 0) {
+            set_error("load .bin falhou (0 bytes consumidos, bin=%zu bytes)",
+                      g_bin_stored.size());
+            g_net.clear();
+            g_bin_data.clear();
+            return false;
+        }
+        LOGI("modelo carregado via memoria (param rc=0, bin=%zu de %zu "
+             "bytes consumidos)",
+             bin_consumed, g_bin_stored.size());
     }
 
-    // Nomes de blob: o export oficial usa "input.1"/"output"; a conversão
-    // pnnx usa "input.0"/"output.0". O par é detectado por tentativa em
+    // Blob de entrada do export oficial: "data" (a camada se chama
+    // "input.1"); a saída é "output". O par é detectado por tentativa em
     // run_tile_rgb(); o padrão aqui é o do export oficial.
-    g_input_blob = "input.1";
+    g_input_blob = "data";
     g_output_blob = "output";
 
     g_use_vulkan = use_vulkan && ensure_gpu_instance();
     g_net.opt.use_vulkan_compute = g_use_vulkan;
     if (g_use_vulkan) {
+        // Igual ao construtor do RealESRGAN oficial (realesrgan.cpp):
+        // fp16 packed/storage sim, mas fp16 ARITHMETIC NÃO (false) — o
+        // código anterior usava true, divergência corrigida aqui. int8
+        // fica desligado: o .bin é FP16 e o caminho int8 do oficial só
+        // existe para o preproc/postproc em shader, que não usamos.
         g_net.opt.use_fp16_packed = true;
         g_net.opt.use_fp16_storage = true;
-        g_net.opt.use_fp16_arithmetic = true;
+        g_net.opt.use_fp16_arithmetic = false;
     } else {
         g_net.opt.use_fp16_packed = false;
         g_net.opt.use_fp16_storage = false;
         g_net.opt.use_fp16_arithmetic = false;
     }
-    // CPU fallback: threads padrão do ncnn (núcleos disponíveis).
-    g_net.opt.use_winograd_convolution = true;
-    g_net.opt.use_sgemm_convolution = true;
+    // use_winograd_convolution / use_sgemm_convolution: o oficial não os
+    // toca — ficam os padrões do ncnn.
 
     g_model_loaded = true;
     clear_error();
-    LOGI("modelo carregado (param rc=0, bin=%zu de %zu bytes consumidos, "
-         "input=%s output=%s vulkan=%d gpus=%d)",
-         bin_consumed, g_bin_stored.size(), g_input_blob.c_str(),
+    LOGI("modelo carregado (via=%s input=%s output=%s vulkan=%d gpus=%d)",
+         g_loaded_via_asset ? "AAsset" : "memoria", g_input_blob.c_str(),
          g_output_blob.c_str(), g_use_vulkan ? 1 : 0,
          ncnn::get_gpu_count());
     return true;
@@ -419,6 +494,31 @@ jboolean nativeLoadModel(JNIEnv* env, jobject /*thiz*/, jbyteArray param,
                                   bin_v.data(), bin_v.size())
                ? JNI_TRUE
                : JNI_FALSE;
+}
+
+// Registra o AAssetManager do app para o carregamento do modelo por
+// AAsset (ver load_model_with_mode). O jobject global mantém o
+// AssetManager vivo enquanto o ponteiro nativo estiver guardado.
+void nativeSetAssetManager(JNIEnv* env, jobject /*thiz*/,
+                           jobject asset_manager) {
+    if (g_asset_mgr_java != nullptr) {
+        env->DeleteGlobalRef(g_asset_mgr_java);
+        g_asset_mgr_java = nullptr;
+        g_asset_mgr = nullptr;
+    }
+    if (asset_manager == nullptr) {
+        LOGI("nativeSetAssetManager: sem AssetManager (só memoria)");
+        return;
+    }
+    AAssetManager* mgr = AAssetManager_fromJava(env, asset_manager);
+    if (mgr == nullptr) {
+        LOGI("nativeSetAssetManager: AAssetManager_fromJava retornou null "
+             "(só memoria)");
+        return;
+    }
+    g_asset_mgr_java = env->NewGlobalRef(asset_manager);
+    g_asset_mgr = mgr;
+    LOGI("nativeSetAssetManager: AAssetManager registrado");
 }
 
 jbyteArray nativeUpscaleImage(JNIEnv* env, jobject /*thiz*/, jbyteArray rgba,
@@ -516,6 +616,8 @@ jboolean nativeGetLastCpuFallback(JNIEnv*, jobject) {
 const JNINativeMethod kMethods[] = {
     {"nativeLoadModel", "([B[B)Z",
      reinterpret_cast<void*>(nativeLoadModel)},
+    {"nativeSetAssetManager", "(Ljava/lang/Object;)V",
+     reinterpret_cast<void*>(nativeSetAssetManager)},
     {"nativeUpscaleImage", "([BIIZJ)[B",
      reinterpret_cast<void*>(nativeUpscaleImage)},
     {"nativeUpscaleTile", "([BII)[B",

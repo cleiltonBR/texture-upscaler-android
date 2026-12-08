@@ -40,6 +40,13 @@ object NcnnEngine {
 
     /** Carrega o modelo a partir de assets. Retorna false se faltar arquivo. */
     fun loadModel(context: Context): Boolean {
+        // Registra o AAssetManager para o nativo tentar o carregamento por
+        // AAsset antes dos buffers em memória.
+        try {
+            nativeSetAssetManager(context.assets)
+        } catch (e: Exception) {
+            lastError = "não foi possível registrar o AssetManager: ${e.message}"
+        }
         val param = try {
             context.assets.open("realesrgan-x4plus.param").readBytes()
         } catch (e: Exception) {
@@ -126,6 +133,7 @@ object NcnnEngine {
     )
 
     private external fun nativeLoadModel(param: ByteArray, bin: ByteArray): Boolean
+    private external fun nativeSetAssetManager(assetManager: Any)
     private external fun nativeUpscaleImage(
         rgba: ByteArray,
         width: Int,
