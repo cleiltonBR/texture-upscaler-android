@@ -1,0 +1,114 @@
+package br.dev.cleilton.upscaler.engine
+
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.Bitmap
+import java.nio.ByteBuffer
+
+/**
+ * L3 — Ponte JNI para o motor nativo (NCNN/Vulkan).
+ *
+ * Fase 0: carrega o realesrgan-x4plus (FP16, Vulkan com fallback CPU) e amplia
+ * uma única imagem RGBA em tiles, com o alfa tratado em passe separado
+ * (tons de cinza) no lado nativo.
+ *
+ * O modelo é carregado a partir de assets (realesrgan-x4plus.param/.bin).
+ * Se os arquivos ainda não estiverem em assets, [loadModel] retorna false
+ * e a UI informa que o modelo está pendente — o app não trava.
+ */
+object NcnnEngine {
+
+    init {
+        System.loadLibrary("upscaler_engine")
+    }
+
+    /** Tamanho do tile usado no último upscale (px, lado de entrada). */
+    var lastTileSize: Int = 0
+        private set
+
+    /** true quando o último upscale usou Vulkan; false = CPU. */
+    var lastUsedVulkan: Boolean = false
+        private set
+
+    /** Carrega o modelo a partir de assets. Retorna false se faltar arquivo. */
+    fun loadModel(context: Context): Boolean {
+        val param = try {
+            context.assets.open("realesrgan-x4plus.param").readBytes()
+        } catch (e: Exception) {
+            return false
+        }
+        val bin = try {
+            context.assets.open("realesrgan-x4plus.bin").readBytes()
+        } catch (e: Exception) {
+            return false
+        }
+        return nativeLoadModel(param, bin)
+    }
+
+    /** Amplia [input] por 4x. Retorna null se o motor não estiver carregado. */
+    fun upscale(input: Bitmap, totalRamBytes: Long): UpscaleResult? {
+        val w = input.width
+        val h = input.height
+        val rgba = ByteArray(w * h * 4)
+        input.copyPixelsToBuffer(ByteBuffer.wrap(rgba))
+        val hasAlpha = input.hasAlpha()
+
+        val out = nativeUpscaleImage(rgba, w, h, hasAlpha, totalRamBytes) ?: return null
+        val outW = w * 4
+        val outH = h * 4
+        val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        outBitmap.copyPixelsFromBuffer(ByteBuffer.wrap(out))
+
+        lastTileSize = nativeGetLastTileSize()
+        lastUsedVulkan = nativeGetLastUsedVulkan()
+        return UpscaleResult(
+            bitmap = outBitmap,
+            timeMs = nativeGetLastTimeMs(),
+            peakMemoryMb = nativeGetPeakMemoryMb(),
+            tileSize = lastTileSize,
+            usedVulkan = lastUsedVulkan,
+        )
+    }
+
+    /** Amplia um único tile RGBA (debug/teste). Retorna null em caso de erro. */
+    fun upscaleTile(rgba: ByteArray, width: Int, height: Int): ByteArray? =
+        nativeUpscaleTile(rgba, width, height)
+
+    /** Amplia um PNG em bytes e devolve o PNG ampliado (caminho L4, Fase 1). */
+    fun upscalePng(pngBytes: ByteArray, totalRamBytes: Long): ByteArray? =
+        nativeUpscalePng(pngBytes, totalRamBytes)
+
+    fun isVulkanAvailable(): Boolean = nativeIsVulkanAvailable()
+
+    fun totalRamBytes(context: Context): Long {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        return info.totalMem
+    }
+
+    data class UpscaleResult(
+        val bitmap: Bitmap,
+        val timeMs: Long,
+        val peakMemoryMb: Long,
+        val tileSize: Int,
+        val usedVulkan: Boolean,
+    )
+
+    private external fun nativeLoadModel(param: ByteArray, bin: ByteArray): Boolean
+    private external fun nativeUpscaleImage(
+        rgba: ByteArray,
+        width: Int,
+        height: Int,
+        hasAlpha: Boolean,
+        totalRamBytes: Long,
+    ): ByteArray?
+
+    private external fun nativeUpscaleTile(rgba: ByteArray, width: Int, height: Int): ByteArray?
+    private external fun nativeUpscalePng(png: ByteArray, totalRamBytes: Long): ByteArray?
+    private external fun nativeGetLastTimeMs(): Long
+    private external fun nativeGetPeakMemoryMb(): Long
+    private external fun nativeGetLastTileSize(): Int
+    private external fun nativeGetLastUsedVulkan(): Boolean
+    private external fun nativeIsVulkanAvailable(): Boolean
+}

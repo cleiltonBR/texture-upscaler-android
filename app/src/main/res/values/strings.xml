@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Upscaler Fase 0</string>
+    <string name="upscale_button">Ampliar textura de teste</string>
+</resources>
