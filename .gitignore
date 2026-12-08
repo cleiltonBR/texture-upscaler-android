@@ -1,0 +1,27 @@
+*.iml
+.gradle/
+local.properties
+/build/
+app/build/
+.DS_Store
+# Cópias de build do modelo em assets (o CI copia de models/ — ver models/README.md).
+app/src/main/assets/realesrgan-x4plus.param
+app/src/main/assets/realesrgan-x4plus.bin
+app/src/main/assets/referencia_512.png
+# O .bin (33 MB, binário) e a textura de referência (PNG) não vão para o
+# repositório: o conector do GitHub só envia arquivos UTF-8. O CI baixa o
+# zip oficial do modelo e decodifica a textura do .b64 (ver workflow).
+models/realesrgan-x4plus/realesrgan-x4plus.bin
+models/realesrgan-x4plus/referencia_512.png
+# O gradle-wrapper.jar é binário; o CI baixa o jar oficial do Gradle 8.9.
+gradle/wrapper/gradle-wrapper.jar
+# NCNN pré-compilado (o CI baixa o zip oficial — ver .github/workflows/android.yml).
+app/src/main/cpp/ncnn/
+# Intermediários grandes da conversão .pth → ONNX → NCNN (não vão para o repo).
+models/realesrgan-x4plus/*.onnx
+models/realesrgan-x4plus/*.onnx.data
+models/realesrgan-x4plus/*.pt
+models/realesrgan-x4plus/originais/
+models/realesrgan-x4plus/teste_saida_512.png
+# Venv Python das ferramentas de conversão (1,2 GB; recriar com pip install).
+tools/convert/venv/
