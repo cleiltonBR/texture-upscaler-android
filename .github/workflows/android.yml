@@ -73,7 +73,11 @@ jobs:
           test -f app/src/main/assets/referencia_512.png
 
       - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        # O gradlew perde o bit de execução no envio via API do GitHub,
+        # então dar chmod aqui (run #3 falhou com Permission denied, 126).
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
