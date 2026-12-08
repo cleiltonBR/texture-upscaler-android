@@ -13,17 +13,22 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: "17"
           distribution: temurin
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install NDK 27 and CMake 3.22.1
+        # Sem android-actions/setup-android: no ubuntu-latest o SDK já vem
+        # pré-instalado e essa action tenta instalar o pacote obsoleto
+        # 'tools', que o sdkmanager atual não encontra (run #1 falhou em 14 s
+        # com "Failed to find package 'tools'"). Usar o sdkmanager
+        # pré-instalado direto.
         run: |
-          sdkmanager "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/cmdline-tools"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Download NCNN prebuilt (Tencent/ncnn 20261020, android-vulkan)
         run: |
