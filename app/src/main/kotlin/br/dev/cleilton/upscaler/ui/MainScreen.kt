@@ -11,9 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,11 +22,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
+import br.dev.cleilton.upscaler.batch.BatchManager
+import br.dev.cleilton.upscaler.batch.BatchState
+import br.dev.cleilton.upscaler.domain.BatchStatus
 import br.dev.cleilton.upscaler.domain.UpscaleOutcome
 
-/** Fase 0: uma só tela — ampliação, botão, métricas e antes/depois lado a lado. */
+/** Fase 1: lote por pasta é a tela principal; a textura de teste vira teste rápido. */
 @Composable
 fun MainScreen(
+    batchState: BatchState,
+    onPickInput: () -> Unit,
+    onPickOutput: () -> Unit,
+    onScan: () -> Unit,
+    onStartBatch: () -> Unit,
+    onPauseBatch: () -> Unit,
+    onResumeBatch: () -> Unit,
+    onCancelBatch: () -> Unit,
     original: Bitmap?,
     outcome: UpscaleOutcome?,
     status: String,
@@ -37,97 +49,251 @@ fun MainScreen(
     onUpscaleClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    val pending = batchState.items.count { it.status == BatchStatus.PENDENTE }
+    val done = batchState.items.count { it.status == BatchStatus.CONCLUIDA }
+    val skipped = batchState.items.count { it.status == BatchStatus.PULADA }
+    val failed = batchState.items.count { it.status == BatchStatus.FALHOU }
+    val sameFolder = batchState.inputUri != null &&
+        batchState.inputUri == batchState.outputUri
+
+    LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Upscaler — Fase 0 (prova de conceito)")
-        Spacer(Modifier.height(8.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("Ampliação:")
-            Spacer(Modifier.width(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (scale == 2) {
-                    Button(onClick = { onScaleChange(2) }, enabled = !busy) { Text("2x") }
-                } else {
-                    OutlinedButton(onClick = { onScaleChange(2) }, enabled = !busy) { Text("2x") }
-                }
-                if (scale == 4) {
-                    Button(onClick = { onScaleChange(4) }, enabled = !busy) { Text("4x") }
-                } else {
-                    OutlinedButton(onClick = { onScaleChange(4) }, enabled = !busy) { Text("4x") }
+        item {
+            Text("Upscaler — Fase 1 (lote por pasta)")
+        }
+        // Ampliação e motor valem para o lote e para o teste rápido.
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Ampliação:")
+                Spacer(Modifier.width(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (scale == 2) {
+                        Button(
+                            onClick = { onScaleChange(2) },
+                            enabled = !busy && !batchState.running,
+                        ) { Text("2x") }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onScaleChange(2) },
+                            enabled = !busy && !batchState.running,
+                        ) { Text("2x") }
+                    }
+                    if (scale == 4) {
+                        Button(
+                            onClick = { onScaleChange(4) },
+                            enabled = !busy && !batchState.running,
+                        ) { Text("4x") }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onScaleChange(4) },
+                            enabled = !busy && !batchState.running,
+                        ) { Text("4x") }
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("Motor:")
-            Spacer(Modifier.width(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (useVulkan) {
-                    Button(onClick = { onEngineChange(true) }, enabled = !busy) { Text("Vulkan") }
-                } else {
-                    OutlinedButton(onClick = { onEngineChange(true) }, enabled = !busy) { Text("Vulkan") }
-                }
-                if (!useVulkan) {
-                    Button(onClick = { onEngineChange(false) }, enabled = !busy) { Text("CPU") }
-                } else {
-                    OutlinedButton(onClick = { onEngineChange(false) }, enabled = !busy) { Text("CPU") }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = onUpscaleClick,
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(if (busy) "Ampliando…" else "Ampliar textura de teste")
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(status)
-        outcome?.let {
-            Spacer(Modifier.height(8.dp))
-            Text("Ampliação: ${it.scale}x")
-            Text("Tempo: ${it.timeMs} ms")
-            Text("Memória pico: ${it.peakMemoryMb} MB")
-            Text("Tile: ${it.tileSize} px — ${if (it.usedVulkan) "Vulkan" else "CPU"}")
-            Text("Saída: ${it.upscaled.width}×${it.upscaled.height}")
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f)) {
-                Text("Antes (${original?.width ?: 512}×${original?.height ?: 512})")
-                original?.let {
-                    Image(
-                        bitmap = it.asImageBitmap(),
-                        contentDescription = "Textura original",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-            Column(Modifier.weight(1f)) {
-                val outW = outcome?.upscaled?.width
-                    ?: (original?.width ?: 512) * scale
-                val outH = outcome?.upscaled?.height
-                    ?: (original?.height ?: 512) * scale
-                Text("Depois (${outW}×${outH})")
-                outcome?.upscaled?.let {
-                    Image(
-                        bitmap = it.asImageBitmap(),
-                        contentDescription = "Textura ampliada",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Motor:")
+                Spacer(Modifier.width(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (useVulkan) {
+                        Button(
+                            onClick = { onEngineChange(true) },
+                            enabled = !busy && !batchState.running,
+                        ) { Text("Vulkan") }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onEngineChange(true) },
+                            enabled = !busy && !batchState.running,
+                        ) { Text("Vulkan") }
+                    }
+                    if (!useVulkan) {
+                        Button(
+                            onClick = { onEngineChange(false) },
+                            enabled = !busy && !batchState.running,
+                        ) { Text("CPU") }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onEngineChange(false) },
+                            enabled = !busy && !batchState.running,
+                        ) { Text("CPU") }
+                    }
                 }
             }
         }
+        // Pastas (SAF).
+        item {
+            Text("Pasta de entrada: ${batchState.inputLabel}")
+            Button(
+                onClick = onPickInput,
+                enabled = !batchState.running && !batchState.scanning,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Escolher pasta de texturas") }
+        }
+        item {
+            Text("Pasta de saída: ${batchState.outputLabel}")
+            Button(
+                onClick = onPickOutput,
+                enabled = !batchState.running && !batchState.scanning,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Escolher pasta de saída") }
+            if (sameFolder) {
+                Text(
+                    "A pasta de saída não pode ser a mesma da entrada — " +
+                        "a textura original nunca é tocada.",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        item {
+            OutlinedButton(
+                onClick = onScan,
+                enabled = batchState.inputUri != null &&
+                    !batchState.scanning && !batchState.running,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (batchState.scanning) "Listando…" else "Listar PNGs") }
+            Text(batchState.statusMessage)
+            if (batchState.items.isNotEmpty()) {
+                Text(
+                    "${batchState.items.size} PNGs — $pending para ampliar, " +
+                        "$done concluídas, $skipped puladas, $failed falhas.",
+                )
+            }
+        }
+        // Controles do lote.
+        item {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Button(
+                    onClick = onStartBatch,
+                    enabled = pending > 0 && batchState.outputUri != null &&
+                        !batchState.running && !sameFolder,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Ampliar todas") }
+                if (batchState.running && !batchState.paused) {
+                    OutlinedButton(onClick = onPauseBatch) { Text("Pausar") }
+                } else if (batchState.running && batchState.paused) {
+                    OutlinedButton(onClick = onResumeBatch) { Text("Retomar") }
+                }
+                if (batchState.running) {
+                    OutlinedButton(onClick = onCancelBatch) { Text("Cancelar") }
+                }
+            }
+            if (batchState.running || batchState.paused) {
+                val total = batchState.items.size
+                val processed = done + skipped + failed
+                Text(
+                    "Arquivo $processed de $total — " +
+                        BatchManager.formatDuration(batchState.elapsedMs) +
+                        if (batchState.paused) " — pausado" else "",
+                )
+                if (batchState.currentIndex in batchState.items.indices) {
+                    Text("Ampliando: ${batchState.items[batchState.currentIndex].name}")
+                }
+            }
+            batchState.report?.let { Text(it) }
+        }
+        // Antes/depois do último item concluído.
+        if (batchState.lastBefore != null && batchState.lastAfter != null) {
+            item {
+                Text("Última concluída: ${batchState.lastItemName ?: ""}")
+                Row(Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Antes")
+                        Image(
+                            bitmap = batchState.lastBefore.asImageBitmap(),
+                            contentDescription = "Textura original",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("Depois")
+                        Image(
+                            bitmap = batchState.lastAfter.asImageBitmap(),
+                            contentDescription = "Textura ampliada",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+        // Lista de arquivos.
+        items(batchState.items, key = { it.relativePath }) { item ->
+            Column(Modifier.fillMaxWidth()) {
+                Text(item.relativePath)
+                Text(
+                    "${item.width}×${item.height} — ${batchStatusText(item)}",
+                )
+            }
+        }
+        // Teste rápido (textura fixa da Fase 0).
+        item {
+            Spacer(Modifier.height(12.dp))
+            Text("Teste rápido (textura fixa)")
+            Button(
+                onClick = onUpscaleClick,
+                enabled = !busy && !batchState.running,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (busy) "Ampliando…" else "Ampliar textura de teste")
+            }
+            Text(status)
+            outcome?.let {
+                Text("Ampliação: ${it.scale}x")
+                Text("Tempo: ${it.timeMs} ms")
+                Text("Memória pico: ${it.peakMemoryMb} MB")
+                Text("Tile: ${it.tileSize} px — ${if (it.usedVulkan) "Vulkan" else "CPU"}")
+                Text("Saída: ${it.upscaled.width}×${it.upscaled.height}")
+            }
+            Row(Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Antes (${original?.width ?: 512}×${original?.height ?: 512})")
+                    original?.let {
+                        Image(
+                            bitmap = it.asImageBitmap(),
+                            contentDescription = "Textura original",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    val outW = outcome?.upscaled?.width
+                        ?: (original?.width ?: 512) * scale
+                    val outH = outcome?.upscaled?.height
+                        ?: (original?.height ?: 512) * scale
+                    Text("Depois (${outW}×${outH})")
+                    outcome?.upscaled?.let {
+                        Image(
+                            bitmap = it.asImageBitmap(),
+                            contentDescription = "Textura ampliada",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun batchStatusText(item: br.dev.cleilton.upscaler.domain.BatchItem): String {
+    return when (item.status) {
+        BatchStatus.PENDENTE -> "na fila"
+        BatchStatus.PROCESSANDO -> "ampliando…"
+        BatchStatus.CONCLUIDA -> "concluída em ${item.timeMs ?: 0} ms"
+        BatchStatus.PULADA -> "pulada (${item.error ?: "já existe na saída"})"
+        BatchStatus.FALHOU -> "falhou: ${item.error ?: "erro desconhecido"}"
     }
 }

@@ -1,0 +1,522 @@
+package br.dev.cleilton.upscaler.batch
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import br.dev.cleilton.upscaler.domain.BatchItem
+import br.dev.cleilton.upscaler.domain.BatchStatus
+import br.dev.cleilton.upscaler.engine.NcnnEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+
+/** Estado observável do lote por pasta (fonte única de verdade da tela). */
+data class BatchState(
+    val inputUri: Uri? = null,
+    val outputUri: Uri? = null,
+    val inputLabel: String = "nenhuma pasta escolhida",
+    val outputLabel: String = "nenhuma pasta escolhida",
+    val items: List<BatchItem> = emptyList(),
+    val scanning: Boolean = false,
+    val running: Boolean = false,
+    val paused: Boolean = false,
+    val currentIndex: Int = -1,
+    val startedAtMs: Long = 0L,
+    val elapsedMs: Long = 0L,
+    /** Relatório final do lote (concluídas, puladas, falhas com motivo). */
+    val report: String? = null,
+    val statusMessage: String = "Escolha a pasta de entrada e a pasta de saída.",
+    /** Miniaturas antes/depois do último item concluído. */
+    val lastBefore: Bitmap? = null,
+    val lastAfter: Bitmap? = null,
+    val lastItemName: String? = null,
+)
+
+/**
+ * L2 — Orquestração do lote por pasta (Fase 1, seção 04 do projeto).
+ *
+ * Fluxo: SAF (pastas) → varredura recursiva de PNGs → fila sequencial
+ * (um arquivo por vez, mesma instância do modelo) → saída com o mesmo
+ * nome e as mesmas subpastas. Política fixa nesta fase: pular o que já
+ * existe na saída — assim um lote interrompido retoma de onde parou ao
+ * tocar em "Ampliar todas" de novo.
+ *
+ * O loop roda dentro do [BatchService] (serviço em primeiro plano), não
+ * na Activity: o lote continua com a tela apagada e o app segue usável.
+ */
+object BatchManager {
+
+    private const val PREFS = "upscaler_prefs"
+    private const val KEY_INPUT = "input_tree_uri"
+    private const val KEY_OUTPUT = "output_tree_uri"
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val _state = MutableStateFlow(BatchState())
+    val state: StateFlow<BatchState> = _state.asStateFlow()
+
+    @Volatile
+    private var cancelRequested = false
+
+    @Volatile
+    private var pauseRequested = false
+
+    /** true quando entrada e saída são a mesma pasta (início bloqueado). */
+    val sameFolder: Boolean
+        get() {
+            val s = _state.value
+            return s.inputUri != null && s.inputUri == s.outputUri
+        }
+
+    // ------------------------------------------------------------------
+    // Pastas (SAF, permissão persistível, lembradas nas configurações)
+    // ------------------------------------------------------------------
+
+    /** Restaura as pastas lembradas, se a permissão persistível ainda vale. */
+    fun restore(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val input = prefs.getString(KEY_INPUT, null)?.let { Uri.parse(it) }
+        val output = prefs.getString(KEY_OUTPUT, null)?.let { Uri.parse(it) }
+        val persisted = context.contentResolver.persistedUriPermissions
+        val inputOk = input != null &&
+            persisted.any { it.uri == input && it.isReadPermission }
+        val outputOk = output != null &&
+            persisted.any { it.uri == output && it.isReadPermission }
+        _state.update {
+            it.copy(
+                inputUri = if (inputOk) input else null,
+                outputUri = if (outputOk) output else null,
+                inputLabel = if (inputOk) treeLabel(input) else "nenhuma pasta escolhida",
+                outputLabel = if (outputOk) treeLabel(output) else "nenhuma pasta escolhida",
+            )
+        }
+        if (inputOk) scan(context)
+    }
+
+    fun setInputUri(context: Context, uri: Uri) {
+        takePermission(context, uri)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_INPUT, uri.toString()).apply()
+        _state.update {
+            it.copy(inputUri = uri, inputLabel = treeLabel(uri), report = null)
+        }
+        scan(context)
+    }
+
+    fun setOutputUri(context: Context, uri: Uri) {
+        takePermission(context, uri)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_OUTPUT, uri.toString()).apply()
+        _state.update {
+            it.copy(outputUri = uri, outputLabel = treeLabel(uri), report = null)
+        }
+        // A saída mudou: o que era "pulada" pode voltar a ser pendente.
+        if (_state.value.items.isNotEmpty()) scan(context)
+    }
+
+    private fun takePermission(context: Context, uri: Uri) {
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (e: Exception) {
+            // Sem permissão persistível o app segue na sessão atual; na
+            // próxima abertura o usuário escolhe a pasta de novo.
+        }
+    }
+
+    private fun treeLabel(uri: Uri): String {
+        val seg = uri.lastPathSegment ?: return "pasta escolhida"
+        return seg.substringAfter(':', seg)
+    }
+
+    // ------------------------------------------------------------------
+    // Varredura
+    // ------------------------------------------------------------------
+
+    /** Lista os PNGs da pasta de entrada (recursiva, ordem alfabética). */
+    fun scan(context: Context) {
+        val inputUri = _state.value.inputUri ?: return
+        scope.launch {
+            _state.update { it.copy(scanning = true, statusMessage = "Listando PNGs…") }
+            val items = scanTree(context, inputUri)
+            val pending = items.count { it.status == BatchStatus.PENDENTE }
+            val skipped = items.count { it.status == BatchStatus.PULADA }
+            _state.update {
+                it.copy(
+                    items = items,
+                    scanning = false,
+                    statusMessage = if (items.isEmpty()) {
+                        "Nenhum PNG encontrado na pasta de entrada."
+                    } else {
+                        "${items.size} PNGs — $pending para ampliar, $skipped já existem na saída."
+                    },
+                )
+            }
+        }
+    }
+
+    private fun scanTree(context: Context, inputUri: Uri): List<BatchItem> {
+        val root = DocumentFile.fromTreeUri(context, inputUri) ?: return emptyList()
+        val found = mutableListOf<Pair<DocumentFile, String>>()
+        collectPngs(root, "", found)
+        found.sortBy { it.second }
+        val outRoot = _state.value.outputUri
+            ?.let { DocumentFile.fromTreeUri(context, it) }
+        return found.map { (file, rel) ->
+            val (w, h) = pngBounds(context, file.uri)
+            val name = file.name ?: rel.substringAfterLast('/')
+            val skipped = outRoot != null && outputExists(outRoot, rel)
+            BatchItem(
+                inputUri = file.uri,
+                relativePath = rel,
+                name = name,
+                width = w,
+                height = h,
+                status = if (skipped) BatchStatus.PULADA else BatchStatus.PENDENTE,
+                error = if (skipped) "já existe na saída" else null,
+            )
+        }
+    }
+
+    private fun collectPngs(
+        dir: DocumentFile,
+        rel: String,
+        out: MutableList<Pair<DocumentFile, String>>,
+    ) {
+        val children = try {
+            dir.listFiles()
+        } catch (e: Exception) {
+            return
+        }
+        for (f in children) {
+            try {
+                if (f.isDirectory) {
+                    collectPngs(f, rel + (f.name ?: "") + "/", out)
+                } else if (f.isFile &&
+                    f.name?.endsWith(".png", ignoreCase = true) == true
+                ) {
+                    out += f to (rel + (f.name ?: ""))
+                }
+            } catch (e: Exception) {
+                // Um arquivo problemático não derruba a varredura.
+            }
+        }
+    }
+
+    private fun pngBounds(context: Context, uri: Uri): Pair<Int, Int> {
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+            opts.outWidth to opts.outHeight
+        } catch (e: Exception) {
+            0 to 0
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Controles do lote
+    // ------------------------------------------------------------------
+
+    fun requestPause() {
+        if (_state.value.running) pauseRequested = true
+    }
+
+    fun requestResume() {
+        pauseRequested = false
+    }
+
+    fun requestCancel() {
+        cancelRequested = true
+        pauseRequested = false
+    }
+
+    // ------------------------------------------------------------------
+    // Loop do lote (roda no BatchService, em Dispatchers.Default)
+    // ------------------------------------------------------------------
+
+    /**
+     * Processa a fila sequencialmente. Chamado pelo [BatchService].
+     * Uma falha num item não para o lote: o item é registrado e a fila segue.
+     */
+    suspend fun runBatchLoop(context: Context, scale: Int) {
+        if (_state.value.running) return
+        val inputUri = _state.value.inputUri
+        val outputUri = _state.value.outputUri
+        if (inputUri == null || outputUri == null) {
+            _state.update {
+                it.copy(statusMessage = "Escolha a pasta de entrada e a pasta de saída.")
+            }
+            return
+        }
+        if (inputUri == outputUri) {
+            _state.update {
+                it.copy(statusMessage = "A pasta de saída não pode ser a mesma da entrada.")
+            }
+            return
+        }
+        if (_state.value.items.none { it.status == BatchStatus.PENDENTE }) {
+            _state.update {
+                it.copy(statusMessage = "Nada para ampliar: tudo já foi concluído ou pulado.")
+            }
+            return
+        }
+        cancelRequested = false
+        pauseRequested = false
+        val startMs = System.currentTimeMillis()
+        _state.update {
+            it.copy(
+                running = true,
+                paused = false,
+                report = null,
+                startedAtMs = startMs,
+                elapsedMs = 0,
+                currentIndex = -1,
+                statusMessage = "Carregando modelo…",
+            )
+        }
+        // Relógio do lote: atualiza o tempo decorrido a cada segundo.
+        val ticker = scope.launch {
+            while (_state.value.running) {
+                delay(1000)
+                _state.update { s ->
+                    if (s.running) s.copy(elapsedMs = System.currentTimeMillis() - s.startedAtMs)
+                    else s
+                }
+            }
+        }
+        if (!NcnnEngine.loadModel(context)) {
+            ticker.cancel()
+            _state.update {
+                it.copy(
+                    running = false,
+                    statusMessage = "Falha ao carregar modelo: " +
+                        NcnnEngine.lastError.ifBlank { "sem detalhe" },
+                )
+            }
+            return
+        }
+        val totalRam = NcnnEngine.totalRamBytes(context)
+        val outRoot = DocumentFile.fromTreeUri(context, outputUri)
+        if (outRoot == null) {
+            ticker.cancel()
+            _state.update {
+                it.copy(
+                    running = false,
+                    statusMessage = "Não foi possível abrir a pasta de saída.",
+                )
+            }
+            return
+        }
+        try {
+            val items = _state.value.items
+            for ((i, item) in items.withIndex()) {
+                if (cancelRequested) break
+                // Pausa: termina o arquivo atual e para antes do próximo.
+                while (pauseRequested && !cancelRequested) {
+                    _state.update { it.copy(paused = true) }
+                    delay(250)
+                }
+                _state.update { it.copy(paused = false) }
+                if (cancelRequested) break
+                if (item.status != BatchStatus.PENDENTE) continue
+                _state.update {
+                    it.copy(
+                        currentIndex = i,
+                        statusMessage = "Ampliando ${item.relativePath}…",
+                    )
+                }
+                updateItem(i) { it.copy(status = BatchStatus.PROCESSANDO) }
+                val t0 = System.currentTimeMillis()
+                try {
+                    // Re-checa a saída: pode ter surgido durante o lote.
+                    if (outputExists(outRoot, item.relativePath)) {
+                        updateItem(i) {
+                            it.copy(status = BatchStatus.PULADA, error = "já existe na saída")
+                        }
+                        continue
+                    }
+                    val bytes = context.contentResolver.openInputStream(item.inputUri)
+                        ?.use { it.readBytes() }
+                        ?: throw IllegalStateException("não foi possível ler o arquivo")
+                    val out4x = NcnnEngine.upscalePng(bytes, totalRam)
+                        ?: throw IllegalStateException(
+                            NcnnEngine.lastError.ifBlank { "falha no upscale" },
+                        )
+                    // O modelo só faz 4x de verdade: 2x é a saída 4x
+                    // reduzida pela metade com filtro (bilinear).
+                    val outBytes = if (scale == 2) {
+                        downscalePng(out4x, item.width * 2, item.height * 2)
+                    } else {
+                        out4x
+                    }
+                    writeOutput(context, outRoot, item.relativePath, outBytes)
+                    val dt = System.currentTimeMillis() - t0
+                    updateItem(i) {
+                        it.copy(
+                            status = BatchStatus.CONCLUIDA,
+                            timeMs = dt,
+                            outputWidth = item.width * scale,
+                            outputHeight = item.height * scale,
+                        )
+                    }
+                    _state.update {
+                        it.copy(
+                            lastBefore = decodeThumbnail(bytes, 512),
+                            lastAfter = decodeThumbnail(outBytes, 512),
+                            lastItemName = item.relativePath,
+                        )
+                    }
+                } catch (e: Exception) {
+                    updateItem(i) {
+                        it.copy(
+                            status = BatchStatus.FALHOU,
+                            error = e.message ?: "erro desconhecido",
+                        )
+                    }
+                }
+            }
+        } finally {
+            ticker.cancel()
+            val s = _state.value
+            val done = s.items.count { it.status == BatchStatus.CONCLUIDA }
+            val skipped = s.items.count { it.status == BatchStatus.PULADA }
+            val failed = s.items.count { it.status == BatchStatus.FALHOU }
+            val totalMs = System.currentTimeMillis() - startMs
+            val cancelled = cancelRequested
+            val report = buildString {
+                append(if (cancelled) "Lote cancelado. " else "Lote concluído. ")
+                append("$done concluídas, $skipped puladas, $failed falhas")
+                append(" em ${formatDuration(totalMs)}.")
+                if (failed > 0) {
+                    append("\nFalhas:")
+                    s.items.filter { it.status == BatchStatus.FALHOU }.forEach {
+                        append("\n• ${it.relativePath}: ${it.error}")
+                    }
+                }
+            }
+            _state.update {
+                it.copy(
+                    running = false,
+                    paused = false,
+                    currentIndex = -1,
+                    elapsedMs = totalMs,
+                    report = report,
+                    statusMessage = if (cancelled) "Lote cancelado." else "Lote concluído.",
+                )
+            }
+        }
+    }
+
+    private fun updateItem(index: Int, f: (BatchItem) -> BatchItem) {
+        _state.update { s ->
+            s.copy(items = s.items.mapIndexed { idx, it -> if (idx == index) f(it) else it })
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Saída (mesmo nome, subpastas preservadas, via temporário + renomear)
+    // ------------------------------------------------------------------
+
+    private fun outputExists(outRoot: DocumentFile, relativePath: String): Boolean {
+        val dir = navigate(outRoot, relativePath.substringBeforeLast('/', ""), false)
+            ?: return false
+        val name = relativePath.substringAfterLast('/')
+        return dir.findFile(name)?.exists() == true
+    }
+
+    /**
+     * Navega (e, se [create] for true, cria) as subpastas do caminho
+     * relativo dentro da pasta de saída. Retorna null se não conseguir.
+     */
+    private fun navigate(
+        outRoot: DocumentFile,
+        dirPart: String,
+        create: Boolean,
+    ): DocumentFile? {
+        var dir = outRoot
+        for (part in dirPart.split('/').filter { it.isNotEmpty() }) {
+            val existing = dir.findFile(part)
+            dir = when {
+                existing != null && existing.isDirectory -> existing
+                existing != null -> return null
+                create -> dir.createDirectory(part) ?: return null
+                else -> return null
+            }
+        }
+        return dir
+    }
+
+    private fun writeOutput(
+        context: Context,
+        outRoot: DocumentFile,
+        relativePath: String,
+        bytes: ByteArray,
+    ) {
+        val name = relativePath.substringAfterLast('/')
+        val dir = navigate(outRoot, relativePath.substringBeforeLast('/', ""), true)
+            ?: throw IllegalStateException("não foi possível abrir a pasta de saída")
+        // Grava em arquivo temporário e renomeia — uma interrupção no
+        // meio nunca deixa um PNG pela metade no lugar do bom.
+        val tmpName = ".tmp-$name"
+        dir.findFile(tmpName)?.delete()
+        val tmp = dir.createFile("image/png", tmpName)
+            ?: throw IllegalStateException("não foi possível criar '$name' na saída")
+        context.contentResolver.openOutputStream(tmp.uri)?.use { it.write(bytes) }
+            ?: throw IllegalStateException("não foi possível escrever '$name'")
+        dir.findFile(name)?.delete()
+        if (!tmp.renameTo(name)) {
+            throw IllegalStateException("não foi possível finalizar '$name'")
+        }
+    }
+
+    /** O modelo só faz 4x: 2x é a saída 4x reduzida pela metade. */
+    private fun downscalePng(png4x: ByteArray, outW: Int, outH: Int): ByteArray {
+        val bmp = BitmapFactory.decodeByteArray(png4x, 0, png4x.size)
+            ?: throw IllegalStateException("não foi possível decodificar a saída 4x")
+        val scaled = Bitmap.createScaledBitmap(bmp, outW, outH, true)
+        if (scaled !== bmp) bmp.recycle()
+        val out = ByteArrayOutputStream()
+        try {
+            if (!scaled.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                throw IllegalStateException("falha ao codificar PNG 2x")
+            }
+            return out.toByteArray()
+        } finally {
+            scaled.recycle()
+        }
+    }
+
+    private fun decodeThumbnail(png: ByteArray, maxSide: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(png, 0, png.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > maxSide ||
+            bounds.outHeight / sample > maxSide
+        ) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(png, 0, png.size, opts)
+    }
+
+    fun formatDuration(ms: Long): String {
+        val s = ms / 1000
+        return if (s < 60) "$s s" else "${s / 60}m ${s % 60}s"
+    }
+}

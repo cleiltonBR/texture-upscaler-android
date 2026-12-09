@@ -1,14 +1,22 @@
 package br.dev.cleilton.upscaler
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import br.dev.cleilton.upscaler.batch.BatchManager
+import br.dev.cleilton.upscaler.batch.BatchService
 import br.dev.cleilton.upscaler.domain.UpscaleOutcome
 import br.dev.cleilton.upscaler.engine.NcnnEngine
 import br.dev.cleilton.upscaler.ui.MainScreen
@@ -17,8 +25,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Fase 0 — app mínimo: carrega referencia_512.png de assets, amplia 4x
- * com o motor NCNN e mostra tempo/memória. Sem lote, sem modelos extras.
+ * Fase 1 — tela principal é o lote por pasta (SAF, lista de PNGs,
+ * ampliar todas com serviço em primeiro plano). A textura fixa da Fase 0
+ * continua como teste rápido no fim da tela.
  */
 class MainActivity : ComponentActivity() {
 
@@ -30,6 +39,21 @@ class MainActivity : ComponentActivity() {
     private var scale by mutableStateOf(4)
     /** Motor escolhido na tela (true = Vulkan, padrão; false = CPU). */
     private var useVulkan by mutableStateOf(true)
+
+    private val pickInputFolder =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) BatchManager.setInputUri(this, uri)
+        }
+    private val pickOutputFolder =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) BatchManager.setOutputUri(this, uri)
+        }
+    private val requestNotification =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            // A notificação do serviço em primeiro plano funciona mesmo
+            // sem a permissão; o lote começa de qualquer forma.
+            startBatchService()
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,8 +83,20 @@ class MainActivity : ComponentActivity() {
             "Modelo: verificando assets…"
         }
 
+        // Restaura as pastas lembradas (permissão persistível do SAF).
+        BatchManager.restore(this)
+
         setContent {
+            val batchState by BatchManager.state.collectAsState()
             MainScreen(
+                batchState = batchState,
+                onPickInput = { pickInputFolder.launch(null) },
+                onPickOutput = { pickOutputFolder.launch(null) },
+                onScan = { BatchManager.scan(this) },
+                onStartBatch = { startBatch() },
+                onPauseBatch = { BatchManager.requestPause() },
+                onResumeBatch = { BatchManager.requestResume() },
+                onCancelBatch = { BatchManager.requestCancel() },
                 original = original,
                 outcome = outcome,
                 status = status,
@@ -79,6 +115,24 @@ class MainActivity : ComponentActivity() {
                 onUpscaleClick = { runUpscale() },
             )
         }
+    }
+
+    /** Pede a permissão de notificação (Android 13+) e inicia o lote. */
+    private fun startBatch() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestNotification.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            startBatchService()
+        }
+    }
+
+    private fun startBatchService() {
+        BatchService.start(this, scale)
     }
 
     private fun runUpscale() {

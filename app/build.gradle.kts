@@ -12,8 +12,8 @@ android {
         applicationId = "br.dev.cleilton.upscaler"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-fase0"
+        versionCode = 2
+        versionName = "0.2.0-fase1"
 
         ndk {
             // Fase 0: somente arm64-v8a (aparelho-alvo Red Magic 11 Air).
@@ -65,6 +65,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.documentfile)
 
     val bom = libs.androidx.compose.bom
     implementation(platform(bom))
