@@ -1,11 +1,15 @@
 package br.dev.cleilton.upscaler
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,6 +43,8 @@ class MainActivity : ComponentActivity() {
     private var scale by mutableStateOf(4)
     /** Motor escolhido na tela (true = Vulkan, padrão; false = CPU). */
     private var useVulkan by mutableStateOf(true)
+    /** true quando o app está isento da otimização de bateria. */
+    private var batteryExempt by mutableStateOf(false)
 
     private val pickInputFolder =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -53,6 +59,12 @@ class MainActivity : ComponentActivity() {
             // A notificação do serviço em primeiro plano funciona mesmo
             // sem a permissão; o lote começa de qualquer forma.
             startBatchService()
+        }
+    private val batteryExemptionLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            // O usuário respondeu no diálogo do sistema (ou o ignorou):
+            // o estado real é lido de novo no onResume.
+            refreshBatteryExemption()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,6 +98,19 @@ class MainActivity : ComponentActivity() {
         // Restaura as pastas lembradas (permissão persistível do SAF).
         BatchManager.restore(this)
 
+        // Lote interrompido pelo sistema (processo morto, serviço não
+        // voltou sozinho): avisa e deixa a retomada manual a um toque
+        // (o que já existe na saída é pulado). A marca é limpa aqui —
+        // se o serviço voltar sozinho, o lote já está rodando e o aviso
+        // nem aparece.
+        if (BatchService.interruptedBatchScale(this) != null &&
+            !BatchManager.state.value.running
+        ) {
+            BatchManager.noteInterruptedBatch()
+            BatchService.clearInterruptedBatchFlag(this)
+        }
+        refreshBatteryExemption()
+
         setContent {
             val batchState by BatchManager.state.collectAsState()
             MainScreen(
@@ -97,6 +122,8 @@ class MainActivity : ComponentActivity() {
                 onPauseBatch = { BatchManager.requestPause() },
                 onResumeBatch = { BatchManager.requestResume() },
                 onCancelBatch = { BatchManager.requestCancel() },
+                batteryExempt = batteryExempt,
+                onRequestBatteryExemption = { requestBatteryExemption() },
                 original = original,
                 outcome = outcome,
                 status = status,
@@ -114,6 +141,49 @@ class MainActivity : ComponentActivity() {
                 },
                 onUpscaleClick = { runUpscale() },
             )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Volta do diálogo do sistema (ou das configurações): o estado
+        // real da isenção é lido de novo aqui.
+        refreshBatteryExemption()
+    }
+
+    private fun refreshBatteryExemption() {
+        batteryExempt = try {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            pm.isIgnoringBatteryOptimizations(packageName)
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Pede ao sistema para ignorar a otimização de bateria do app. Sem
+     * essa isenção, o sistema pode parar o lote com o celular bloqueado,
+     * mesmo com serviço em primeiro plano + wake lock — aparelhos com
+     * gerenciamento agressivo de bateria matam o app de qualquer forma.
+     */
+    private fun requestBatteryExemption() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName"),
+            )
+            batteryExemptionLauncher.launch(intent)
+        } catch (e: Exception) {
+            // Alguns aparelhos bloqueiam o pedido direto: abre a tela de
+            // otimização de bateria para liberar manualmente.
+            try {
+                batteryExemptionLauncher.launch(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                )
+            } catch (e2: Exception) {
+                // Sem a tela do sistema, o lote segue — só pode parar
+                // com a tela bloqueada.
+            }
         }
     }
 

@@ -38,6 +38,8 @@ fun MainScreen(
     onPauseBatch: () -> Unit,
     onResumeBatch: () -> Unit,
     onCancelBatch: () -> Unit,
+    batteryExempt: Boolean,
+    onRequestBatteryExemption: () -> Unit,
     original: Bitmap?,
     outcome: UpscaleOutcome?,
     status: String,
@@ -205,6 +207,23 @@ fun MainScreen(
                 }
             }
             batchState.report?.let { Text(it) }
+        }
+        // Bateria: sem a isenção, o sistema (principalmente em aparelhos
+        // com gerenciamento agressivo) pode parar o lote com a tela
+        // bloqueada, mesmo com o serviço em primeiro plano.
+        item {
+            if (batteryExempt) {
+                Text("Bateria: o sistema não vai parar o lote com a tela bloqueada.")
+            } else {
+                Text(
+                    "Para o lote não parar com o celular bloqueado, libere o " +
+                        "app da otimização de bateria.",
+                )
+                OutlinedButton(
+                    onClick = onRequestBatteryExemption,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Permitir rodar com a tela bloqueada") }
+            }
         }
         // Antes/depois do último item concluído.
         if (batchState.lastBefore != null && batchState.lastAfter != null) {

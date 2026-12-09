@@ -37,8 +37,8 @@ android {
         targetSdk = 35
         // versionCode NÃO usa o número da run do GitHub: isso causou
         // problema de downgrade no HakuX. Sobe manualmente a cada
-        // entrega (builds instaladas até aqui têm versionCode <= 2).
-        versionCode = 3
+        // entrega (builds instaladas até aqui têm versionCode <= 3).
+        versionCode = 4
         versionName = "0.2.0-fase1"
 
         ndk {

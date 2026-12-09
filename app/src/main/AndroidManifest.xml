@@ -3,10 +3,14 @@
 
     <!-- Lote em segundo plano: serviço em primeiro plano + notificação. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Wake lock parcial: a CPU não pode dormir no meio do lote com a tela apagada. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Pedir isenção da otimização de bateria: sem ela, o sistema pode
+         parar o lote com o celular bloqueado, mesmo com o serviço em
+         primeiro plano (permissão normal, pode ir no manifest). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:allowBackup="true"
@@ -21,10 +25,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- specialUse: o lote é um trabalho longo iniciado pelo usuário e
+             o tipo dataSync tem limite de 6 h por dia no Android 14+ —
+             um pacote grande passa disso e o sistema pararia o serviço. -->
         <service
             android:name=".batch.BatchService"
-            android:foregroundServiceType="dataSync"
-            android:exported="false" />
+            android:foregroundServiceType="specialUse"
+            android:exported="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Ampliação de texturas por IA em lote, iniciada pelo usuário" />
+        </service>
     </application>
 
 </manifest>

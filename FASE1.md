@@ -64,3 +64,33 @@ Commit: ver `git log` / run do CI no GitHub (head f50c298 + este lote).
    segundos (retomada).
 5. Testar Pausar/Retomar e Cancelar no meio de um lote.
 6. Se algum item falhar, mandar o motivo que aparece na lista/relatório.
+
+## Correção: lote parava com o celular bloqueado (2026-12-09)
+
+Relato: com a tela bloqueada o lote funcionava por um tempo e depois
+parava (run #14). Causas encontradas no código:
+
+1. `BatchService` retornava `START_NOT_STICKY` — se o sistema matasse o
+   processo, o serviço não voltava e o lote morria em silêncio, sem
+   retomada. Corrigido: `START_STICKY` + lote rodando persistido em
+   SharedPreferences; ao reiniciar, o serviço reconstrói a fila do disco
+   (`rescanSync`) e retoma — o que já existe na saída é pulado.
+2. O wake lock só era adquirido como efeito colateral de emissões de
+   estado (coletor da notificação); o Doze pode adiar essas emissões e
+   o lock podia nunca chegar. Corrigido: adquirido direto no início do
+   lote (`startBatch`).
+3. O app nunca pedia isenção da otimização de bateria — aparelhos com
+   gerenciamento agressivo (RedMagic) matam o app mesmo com serviço em
+   primeiro plano. Corrigido: botão na tela ("Permitir rodar com a tela
+   bloqueada", `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, com
+   fallback para a tela de configurações) + estado mostrado na tela.
+4. Tipo do serviço `dataSync` tem limite de 6 h por dia no Android 14+
+   — um pacote grande passa disso. Corrigido: `specialUse` com
+   `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` (mesma escolha do port do MOH).
+5. Se o serviço não voltar sozinho, ao abrir o app aparece o aviso de
+   lote interrompido com a retomada manual a um toque.
+
+Testar no aparelho: tocar "Permitir rodar com a tela bloqueada" e
+confirmar a isenção; iniciar um lote, bloquear o celular por 15–20 min
+e conferir se termina; se parar de novo, anotar a que horas/minutos
+parou e quantos itens fez.

@@ -83,7 +83,7 @@ object BatchManager {
     // ------------------------------------------------------------------
 
     /** Restaura as pastas lembradas, se a permissão persistível ainda vale. */
-    fun restore(context: Context) {
+    fun restore(context: Context, autoScan: Boolean = true) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val input = prefs.getString(KEY_INPUT, null)?.let { Uri.parse(it) }
         val output = prefs.getString(KEY_OUTPUT, null)?.let { Uri.parse(it) }
@@ -100,7 +100,22 @@ object BatchManager {
                 outputLabel = if (outputOk) treeLabel(output) else "nenhuma pasta escolhida",
             )
         }
-        if (inputOk) scan(context)
+        if (inputOk && autoScan) scan(context)
+    }
+
+    /**
+     * Avisa na tela que um lote foi interrompido (o sistema parou o app e
+     * o serviço não voltou sozinho). A retomada é manual: tocar em
+     * "Ampliar todas" refaz só o que falta — o que já existe é pulado.
+     */
+    fun noteInterruptedBatch() {
+        _state.update {
+            it.copy(
+                statusMessage = "O lote foi interrompido (o sistema parou o app). " +
+                    "Toque em Ampliar todas para retomar — o que já foi " +
+                    "ampliado será pulado.",
+            )
+        }
     }
 
     fun setInputUri(context: Context, uri: Uri) {
@@ -152,19 +167,36 @@ object BatchManager {
         scope.launch {
             _state.update { it.copy(scanning = true, statusMessage = "Listando PNGs…") }
             val items = scanTree(context, inputUri)
-            val pending = items.count { it.status == BatchStatus.PENDENTE }
-            val skipped = items.count { it.status == BatchStatus.PULADA }
-            _state.update {
-                it.copy(
-                    items = items,
-                    scanning = false,
-                    statusMessage = if (items.isEmpty()) {
-                        "Nenhum PNG encontrado na pasta de entrada."
-                    } else {
-                        "${items.size} PNGs — $pending para ampliar, $skipped já existem na saída."
-                    },
-                )
-            }
+            updateScanResult(items)
+        }
+    }
+
+    /**
+     * Varredura síncrona (retomada automática do serviço após a morte do
+     * processo): reconstrói a fila a partir do disco antes do loop, na
+     * mesma coroutine que vai rodar o lote — sem ela o loop veria a lista
+     * vazia e sairia com "nada para ampliar".
+     */
+    suspend fun rescanSync(context: Context) {
+        val inputUri = _state.value.inputUri ?: return
+        _state.update { it.copy(scanning = true, statusMessage = "Listando PNGs…") }
+        val items = scanTree(context, inputUri)
+        updateScanResult(items)
+    }
+
+    private fun updateScanResult(items: List<BatchItem>) {
+        val pending = items.count { it.status == BatchStatus.PENDENTE }
+        val skipped = items.count { it.status == BatchStatus.PULADA }
+        _state.update {
+            it.copy(
+                items = items,
+                scanning = false,
+                statusMessage = if (items.isEmpty()) {
+                    "Nenhum PNG encontrado na pasta de entrada."
+                } else {
+                    "${items.size} PNGs — $pending para ampliar, $skipped já existem na saída."
+                },
+            )
         }
     }
 
