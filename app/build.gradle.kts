@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -21,7 +23,7 @@ val debugKeystoreFile = layout.buildDirectory.file("debug.keystore").get().asFil
     parentFile.mkdirs()
     if (!exists()) {
         val b64 = file("debug.keystore.b64").readText().replace("\\s".toRegex(), "")
-        writeBytes(java.util.Base64.getDecoder().decode(b64))
+        writeBytes(Base64.getDecoder().decode(b64))
     }
 }
 
