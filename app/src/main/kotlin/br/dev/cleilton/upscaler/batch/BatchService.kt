@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import br.dev.cleilton.upscaler.domain.BatchStatus
@@ -29,6 +30,11 @@ import kotlinx.coroutines.launch
  *
  * Se o Android matar o processo, o lote para — mas a política de pular o
  * que já existe faz o "Ampliar todas" seguinte retomar de onde parou.
+ *
+ * Wake lock parcial: o serviço em primeiro plano sozinho não impede a
+ * CPU de dormir com a tela apagada (Doze). Enquanto o lote roda e não
+ * está pausado, o serviço segura um wake lock parcial e o libera no fim,
+ * na pausa, no cancelamento e ao ser destruído.
  */
 class BatchService : Service() {
 
@@ -53,6 +59,7 @@ class BatchService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var notifyJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -95,6 +102,7 @@ class BatchService : Service() {
     }
 
     private fun updateNotification(state: BatchState) {
+        updateWakeLock(state.running, state.paused)
         val text = when {
             state.running && state.paused -> "Lote pausado — ${progressText(state)}"
             state.running -> "Ampliando ${progressText(state)}"
@@ -103,6 +111,29 @@ class BatchService : Service() {
         }
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIFICATION_ID, buildNotification(text, state))
+    }
+
+    /**
+     * Segura o wake lock parcial só enquanto o lote roda e não está
+     * pausado. Chamado a cada mudança de estado (o coletor de
+     * [BatchManager.state] dispara em toda transição), então pausa, fim
+     * e cancelamento liberam sozinhos; [onDestroy] libera por segurança.
+     */
+    private fun updateWakeLock(running: Boolean, paused: Boolean) {
+        if (running && !paused) {
+            if (wakeLock?.isHeld != true) {
+                if (wakeLock == null) {
+                    val pm = getSystemService(POWER_SERVICE) as PowerManager
+                    wakeLock = pm.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "upscaler:lote",
+                    ).apply { setReferenceCounted(false) }
+                }
+                wakeLock?.acquire()
+            }
+        } else {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
     }
 
     private fun progressText(state: BatchState): String {
@@ -151,6 +182,7 @@ class BatchService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        if (wakeLock?.isHeld == true) wakeLock?.release()
         notifyJob?.cancel()
         scope.cancel()
         super.onDestroy()

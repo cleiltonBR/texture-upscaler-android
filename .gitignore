@@ -15,6 +15,9 @@ models/realesrgan-x4plus/realesrgan-x4plus.bin
 models/realesrgan-x4plus/referencia_512.png
 # O gradle-wrapper.jar é binário; o CI baixa o jar oficial do Gradle 8.9.
 gradle/wrapper/gradle-wrapper.jar
+# Keystore debug fixa: só o .b64 vai para o repo; o binário é decodificado
+# pelo Gradle em tempo de build (ver app/build.gradle.kts).
+app/debug.keystore
 # NCNN pré-compilado (o CI baixa o zip oficial — ver .github/workflows/android.yml).
 app/src/main/cpp/ncnn/
 # Intermediários grandes da conversão .pth → ONNX → NCNN (não vão para o repo).

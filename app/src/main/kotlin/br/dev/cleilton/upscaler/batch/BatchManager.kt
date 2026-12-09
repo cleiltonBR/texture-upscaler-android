@@ -322,6 +322,11 @@ object BatchManager {
             }
             return
         }
+        // Temporários órfãos de um lote interrompido (crash, app fechado,
+        // bateria): o item interrompido volta a ser PENDENTE na varredura
+        // e o .tmp não atrapalha a retomada — mas não deixar lixo na saída.
+        // Seguro aqui: nenhum outro loop está rodando (guard no início).
+        cleanupStaleTempFiles(outRoot)
         try {
             val items = _state.value.items
             for ((i, item) in items.withIndex()) {
@@ -481,6 +486,31 @@ object BatchManager {
         dir.findFile(name)?.delete()
         if (!tmp.renameTo(name)) {
             throw IllegalStateException("não foi possível finalizar '$name'")
+        }
+    }
+
+    /**
+     * Remove arquivos ".tmp-*" órfãos da pasta de saída (lote interrompido
+     * no meio da escrita). O arquivo final nunca fica pela metade: a
+     * escrita vai para o .tmp e só o renomear o promove a saída — então
+     * um .tmp órfão é sempre lixo, nunca um resultado válido.
+     */
+    private fun cleanupStaleTempFiles(dir: DocumentFile) {
+        val children = try {
+            dir.listFiles()
+        } catch (e: Exception) {
+            return
+        }
+        for (f in children) {
+            try {
+                if (f.isDirectory) {
+                    cleanupStaleTempFiles(f)
+                } else if (f.isFile && (f.name?.startsWith(".tmp-") == true)) {
+                    f.delete()
+                }
+            } catch (e: Exception) {
+                // Um arquivo problemático não derruba o lote.
+            }
         }
     }
 
