@@ -8,11 +8,11 @@ import java.nio.ByteBuffer
 /**
  * L3 — Ponte JNI para o motor nativo (NCNN).
  *
- * Fase 0: carrega o realesrgan-x4plus e amplia uma única imagem RGBA em
- * tiles, com o alfa tratado em passe separado (tons de cinza) no lado
- * nativo. Desde a run #8 o motor roda em CPU por padrão: o upscale
- * Vulkan crashou assim que o forward passou a funcionar, e a saída em
- * FP16 lida como float* estoura o heap (ver native_engine.cpp).
+ * Fase 1: o motor é Vulkan por padrão (seletor na tela), com fallback
+ * CPU se a inferência Vulkan falhar — a saída em FP16/empacotada já é
+ * normalizada no nativo antes de ser lida (ver native_engine.cpp), que
+ * era a causa do crash da run #8. Em CPU o tile é 128 px (provado no
+ * aparelho); em Vulkan, 256 px.
  *
  * O modelo é carregado a partir de assets (realesrgan-x4plus.param/.bin).
  * Se os arquivos ainda não estiverem em assets, [loadModel] retorna false
@@ -74,8 +74,29 @@ object NcnnEngine {
     var lastError: String = ""
         private set
 
+    /** Motor escolhido na tela (true = Vulkan, padrão; false = CPU). */
+    var useVulkan: Boolean = true
+        private set
+
+    /** Escolhe o motor para o próximo upscale e registra no nativo. */
+    fun setEngine(useVulkan: Boolean) {
+        this.useVulkan = useVulkan
+        try {
+            nativeSetEngine(useVulkan)
+        } catch (e: Exception) {
+            lastError = "não foi possível escolher o motor: ${e.message}"
+        }
+    }
+
     /** Carrega o modelo a partir de assets. Retorna false se faltar arquivo. */
     fun loadModel(context: Context): Boolean {
+        // Garante que o nativo carregue com o motor escolhido (o flag
+        // nativo pode ter sido recriado com o processo).
+        try {
+            nativeSetEngine(useVulkan)
+        } catch (e: Exception) {
+            lastError = "não foi possível escolher o motor: ${e.message}"
+        }
         // Registra o AAssetManager para o nativo tentar o carregamento por
         // AAsset antes dos buffers em memória.
         try {
@@ -170,6 +191,7 @@ object NcnnEngine {
 
     private external fun nativeLoadModel(param: ByteArray, bin: ByteArray): Boolean
     private external fun nativeSetAssetManager(assetManager: Any)
+    private external fun nativeSetEngine(useVulkan: Boolean)
     private external fun nativeUpscaleImage(
         rgba: ByteArray,
         width: Int,

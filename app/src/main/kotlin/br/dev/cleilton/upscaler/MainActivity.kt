@@ -28,6 +28,8 @@ class MainActivity : ComponentActivity() {
     private var busy by mutableStateOf(false)
     /** Ampliação escolhida na tela (2 ou 4; padrão 4x). */
     private var scale by mutableStateOf(4)
+    /** Motor escolhido na tela (true = Vulkan, padrão; false = CPU). */
+    private var useVulkan by mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,6 +70,12 @@ class MainActivity : ComponentActivity() {
                     scale = newScale
                     outcome = null
                 },
+                useVulkan = useVulkan,
+                onEngineChange = { newUseVulkan ->
+                    useVulkan = newUseVulkan
+                    NcnnEngine.setEngine(newUseVulkan)
+                    outcome = null
+                },
                 onUpscaleClick = { runUpscale() },
             )
         }
@@ -94,7 +102,8 @@ class MainActivity : ComponentActivity() {
             }
             withContext(Dispatchers.Main) {
                 status = "Ampliando ${input.width}×${input.height} → " +
-                    "${input.width * scale}×${input.height * scale} (${scale}x)…"
+                    "${input.width * scale}×${input.height * scale} (${scale}x, " +
+                    "${if (useVulkan) "Vulkan" else "CPU"})…"
             }
             val result = NcnnEngine.upscale(
                 input, NcnnEngine.totalRamBytes(this@MainActivity), scale,

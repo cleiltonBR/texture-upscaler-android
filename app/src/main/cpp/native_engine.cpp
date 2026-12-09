@@ -43,6 +43,11 @@ constexpr float kOutputScale = 255.0f;       // [0,1] -> [0,255]
 ncnn::Net g_net;
 bool g_model_loaded = false;
 bool g_use_vulkan = false;
+bool g_want_vulkan = true;
+// Motor escolhido na tela (Fase 1): true = Vulkan (padrão), false = CPU.
+// Registrado pelo JNI via nativeSetEngine e lido em load_model_from_memory.
+// O fallback CPU (upscale_rgba) não muda esta escolha: no próximo
+// upscale o motor escolhido é tentado de novo primeiro.
 // CAUSA RAIZ da falha no aparelho (run #7): o blob de entrada do export
 // oficial NÃO é "input.1". No .param, "Input input.1 0 1 data" significa:
 // a CAMADA se chama "input.1" e o BLOB que ela produz se chama "data".
@@ -289,7 +294,8 @@ bool upscale_rgba_once(const uint8_t* rgba_in, int width, int height,
     }
     const auto t0 = std::chrono::steady_clock::now();
 
-    const int tile = upscaler::adaptive_tile_size(total_ram_bytes);
+    const int tile =
+        upscaler::adaptive_tile_size(total_ram_bytes, g_use_vulkan);
     g_last_tile_size = tile;
     g_last_used_vulkan = g_use_vulkan;
     LOGI("upscale %dx%d tile=%d overlap=%d vulkan=%d",
@@ -403,9 +409,9 @@ bool upscale_rgba_once(const uint8_t* rgba_in, int width, int height,
 
 // Wrapper com fallback CPU: se a inferência Vulkan falhar, recarrega a
 // rede sem Vulkan/FP16 a partir do .param/.bin guardados e tenta de novo.
-// Desde a run #8 a Fase 0 roda em CPU por padrão (ver
-// load_model_from_memory): o caminho Vulkan só é usado se for reativado
-// explicitamente. O fallback fica como rede de segurança.
+// Fase 1: o Vulkan voltou a ser o padrão (ver load_model_from_memory) e
+// o fallback fica como rede de segurança — a normalização da saída em
+// run_tile_once protege a leitura do Mat em FP16/empacotado.
 bool upscale_rgba(const uint8_t* rgba_in, int width, int height,
                   bool has_alpha, int64_t total_ram_bytes,
                   std::vector<uint8_t>& rgba_out) {
@@ -462,6 +468,9 @@ bool load_model_with_mode(bool use_vulkan) {
         // código anterior usava true, divergência corrigida aqui. int8
         // fica desligado: o .bin é FP16 e o caminho int8 do oficial só
         // existe para o preproc/postproc em shader, que não usamos.
+        // Winograd/SGEMM: o oficial não os toca, então ficam nos padrões
+        // do ncnn — não são reativados nem desligados aqui. A saída em
+        // FP16/empacotada é normalizada em run_tile_once antes de ler.
         g_net.opt.use_fp16_packed = true;
         g_net.opt.use_fp16_storage = true;
         g_net.opt.use_fp16_arithmetic = false;
@@ -559,13 +568,22 @@ bool load_model_from_memory(const uint8_t* param, size_t param_size,
     // Guardar cópias: o fallback CPU recarrega a rede a partir delas.
     g_param_stored.assign(param, param + param_size);
     g_bin_stored.assign(bin, bin + bin_size);
-    // CPU por padrão na Fase 0: a run #8 crashou no upscale Vulkan assim
-    // que o forward passou a funcionar (blob "data"), e a saída em FP16
-    // (elemsize 2 / elempack 4) lida como float* estoura o heap. Em CPU
-    // a saída já é float32 planar e o caminho é o mais testado do ncnn.
-    // O Vulkan fica desligado até a Fase 0 passar em CPU; a normalização
-    // da saída em run_tile_once protege o caminho Vulkan se ele voltar.
-    return load_model_with_mode(false);
+    // Fase 1: Vulkan de volta como padrão (g_want_vulkan, escolhido na
+    // tela via nativeSetEngine). A run #8 crashou no upscale Vulkan
+    // porque a saída em FP16 (elemsize 2 / elempack 4) era lida como
+    // float* — isso foi corrigido na run #9 com a normalização da saída
+    // em run_tile_once, então o Vulkan pode voltar com segurança. Se a
+    // inferência Vulkan falhar, o fallback CPU em upscale_rgba assume.
+    return load_model_with_mode(g_want_vulkan);
+}
+
+// Registra o motor escolhido na tela (true = Vulkan, false = CPU).
+// Chamado pelo Kotlin antes de cada loadModel; o valor vale para o
+// próximo carregamento da rede.
+void nativeSetEngine(JNIEnv* /*env*/, jobject /*thiz*/,
+                     jboolean use_vulkan) {
+    g_want_vulkan = (use_vulkan == JNI_TRUE);
+    LOGI("motor escolhido: %s", g_want_vulkan ? "Vulkan" : "CPU");
 }
 
 std::vector<uint8_t> jbytearray_to_vector(JNIEnv* env, jbyteArray arr) {
@@ -745,6 +763,8 @@ const JNINativeMethod kMethods[] = {
      reinterpret_cast<void*>(nativeLoadModel)},
     {"nativeSetAssetManager", "(Ljava/lang/Object;)V",
      reinterpret_cast<void*>(nativeSetAssetManager)},
+    {"nativeSetEngine", "(Z)V",
+     reinterpret_cast<void*>(nativeSetEngine)},
     {"nativeUpscaleImage", "([BIIZJ)[B",
      reinterpret_cast<void*>(nativeUpscaleImage)},
     {"nativeUpscaleTile", "([BII)[B",

@@ -32,6 +32,8 @@ fun MainScreen(
     busy: Boolean,
     scale: Int,
     onScaleChange: (Int) -> Unit,
+    useVulkan: Boolean,
+    onEngineChange: (Boolean) -> Unit,
     onUpscaleClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -59,6 +61,26 @@ fun MainScreen(
                     Button(onClick = { onScaleChange(4) }, enabled = !busy) { Text("4x") }
                 } else {
                     OutlinedButton(onClick = { onScaleChange(4) }, enabled = !busy) { Text("4x") }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Motor:")
+            Spacer(Modifier.width(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (useVulkan) {
+                    Button(onClick = { onEngineChange(true) }, enabled = !busy) { Text("Vulkan") }
+                } else {
+                    OutlinedButton(onClick = { onEngineChange(true) }, enabled = !busy) { Text("Vulkan") }
+                }
+                if (!useVulkan) {
+                    Button(onClick = { onEngineChange(false) }, enabled = !busy) { Text("CPU") }
+                } else {
+                    OutlinedButton(onClick = { onEngineChange(false) }, enabled = !busy) { Text("CPU") }
                 }
             }
         }
