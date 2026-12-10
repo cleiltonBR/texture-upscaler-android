@@ -1,8 +1,34 @@
 # models/
 
-Arquivos do modelo Real-ESRGAN x4plus em formato NCNN.
+Modelos de ampliação em formato NCNN (Fase 2: 4 modelos).
 
-## Estado atual (2026-12-07)
+## Estado atual (2026-12-09)
+
+| Modelo | Arquivos | Tamanho (.bin) | Licença | Origem |
+|---|---|---|---|---|
+| Real-ESRGAN x4plus (padrão) | `realesrgan-x4plus/` | 33,4 MB FP16 | BSD-3-Clause | Zip oficial `realesrgan-ncnn-vulkan-20220424-ubuntu.zip` (release v0.2.5.0) — ver `realesrgan-x4plus/ORIGEM.md` |
+| 4x-UltraSharp | `ultrasharp-4x/` | 33,4 MB FP16 | CC-BY-NC-SA-4.0 | `Kim2091/UltraSharp` (NCNN) — ver `ultrasharp-4x/ORIGEM.md` |
+| 4x_foolhardy_Remacri | `remacri-4x/` | 33,4 MB FP16 | CC-BY-NC-SA-4.0 | `upscayl/upscayl` (`resources/models`) — ver `remacri-4x/ORIGEM.md` |
+| Real-ESRGAN general-x4v3 (rápido) | `realesr-general-x4v3/` | 2,4 MB FP16 | BSD-3-Clause | `upscayl/custom-models` — ver `realesr-general-x4v3/ORIGEM.md` |
+
+Todos são 4x, RGB, blobs `data` → `output`, entrada/saída em float
+[0, 1] — drop-in no mesmo motor. O `.param` de cada um está neste
+diretório (texto, vai para o repositório); o `.bin` **não vai** (binário
+— o CI baixa e verifica o SHA-256 de cada arquivo, ver
+`/tmp/android-workflow-fase2.yml`, a aplicar pelo agente principal).
+
+**Licenças:** UltraSharp e Remacri são CC-BY-NC-SA-4.0 (não comercial,
+com crédito e share-alike). O app é gratuito — a redistribuição no APK
+gratuito é uso não comercial, permitida com crédito (o crédito aparece
+na tela). Se o app um dia for comercializado, estes dois modelos
+precisam sair.
+
+**Fora desta fase:** RealPLKSR (recomendação do espaço do projeto)
+não tem `.param`/`.bin` NCNN — só ONNX e pesos PyTorch; a conversão
+via pnnx já falhou duas vezes neste projeto e não há referência de
+conversão funcional. Ver FASE2.md.
+
+## O modelo x4plus (Fase 0)
 
 O modelo NCNN usado pelo app é o **export oficial** do
 `Real-ESRGAN-ncnn-vulkan` (nihui/Xintao Wang), extraído do zip

@@ -12,11 +12,20 @@ import java.nio.ByteBuffer
  * CPU se a inferência Vulkan falhar — a saída em FP16/empacotada já é
  * normalizada no nativo antes de ser lida (ver native_engine.cpp), que
  * era a causa do crash da run #8. Em CPU o tile é 128 px (provado no
- * aparelho); em Vulkan, 256 px.
+ * aparelho); em Vulkan, 256 px (320 px com 12 GiB ou mais, Fase 2).
  *
- * O modelo é carregado a partir de assets (realesrgan-x4plus.param/.bin).
- * Se os arquivos ainda não estiverem em assets, [loadModel] retorna false
- * e a UI informa que o modelo está pendente — o app não trava.
+ * Fase 2: o modelo é escolhido na tela (ver [UpscaleModel]) e o
+ * carregamento é parametrizado pelos arquivos .param/.bin dele — o
+ * nativo recebe os nomes dos assets (nativeSetModelAssetNames) antes
+ * do load, para o caminho AAsset usar os arquivos certos. O modelo
+ * escolhido é persistido: um lote retomado pelo serviço (processo
+ * recriado) usa o mesmo modelo de antes. O 2x usa sempre o modelo
+ * rápido ([modelForScale]): o 2x de antes rodava a inferência 4x
+ * completa e depois reduzia — custava o mesmo que o 4x.
+ *
+ * Se os arquivos do modelo ainda não estiverem em assets, [loadModel]
+ * retorna false e a UI informa que o modelo está pendente — o app
+ * não trava.
  */
 object NcnnEngine {
 
@@ -26,6 +35,10 @@ object NcnnEngine {
 
     /** Nome do arquivo de marcador de estágio no cache do app. */
     const val CRASH_MARKER_FILE = "upscaler_crash_marker.txt"
+
+    /** Preferências (mesmo arquivo do lote) e chave do modelo escolhido. */
+    private const val PREFS = "upscaler_prefs"
+    private const val KEY_MODEL = "selected_model_id"
 
     /** Caminho do arquivo de marcador de estágio no cache do app. */
     fun crashMarkerPath(context: Context): String =
@@ -78,6 +91,40 @@ object NcnnEngine {
     var useVulkan: Boolean = true
         private set
 
+    /**
+     * Modelo escolhido na tela (padrão: x4plus). Persistido em
+     * SharedPreferences para que um lote retomado após a morte do
+     * processo use o mesmo modelo — a escolha não vive só na Activity.
+     */
+    var selectedModel: UpscaleModel = DEFAULT_MODEL
+        private set
+
+    /** Modelo efetivamente carregado no nativo (null = nenhum). */
+    var loadedModel: UpscaleModel? = null
+        private set
+
+    /** Escolhe o modelo para o próximo upscale e persiste a escolha. */
+    fun selectModel(context: Context, model: UpscaleModel) {
+        selectedModel = model
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_MODEL, model.id).apply()
+        } catch (e: Exception) {
+            // Sem persistir, a escolha vale só nesta sessão.
+        }
+    }
+
+    /** Restaura o modelo escolhido (chamar no onCreate e no lote). */
+    fun restoreSelectedModel(context: Context) {
+        try {
+            val id = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_MODEL, null)
+            modelById(id)?.let { selectedModel = it }
+        } catch (e: Exception) {
+            // Sem restaurar, fica o padrão (x4plus).
+        }
+    }
+
     /** Escolhe o motor para o próximo upscale e registra no nativo. */
     fun setEngine(useVulkan: Boolean) {
         this.useVulkan = useVulkan
@@ -88,8 +135,8 @@ object NcnnEngine {
         }
     }
 
-    /** Carrega o modelo a partir de assets. Retorna false se faltar arquivo. */
-    fun loadModel(context: Context): Boolean {
+    /** Carrega o modelo [model] a partir de assets. Retorna false se faltar arquivo. */
+    fun loadModel(context: Context, model: UpscaleModel = selectedModel): Boolean {
         // Garante que o nativo carregue com o motor escolhido (o flag
         // nativo pode ter sido recriado com o processo).
         try {
@@ -104,20 +151,30 @@ object NcnnEngine {
         } catch (e: Exception) {
             lastError = "não foi possível registrar o AssetManager: ${e.message}"
         }
-        val param = try {
-            context.assets.open("realesrgan-x4plus.param").readBytes()
+        // Registra os nomes dos arquivos do modelo no nativo: o caminho
+        // AAsset usa estes nomes (antes eram fixos em realesrgan-x4plus).
+        try {
+            nativeSetModelAssetNames(model.paramAsset, model.binAsset)
         } catch (e: Exception) {
-            lastError = "realesrgan-x4plus.param não encontrado em assets"
+            lastError = "não foi possível registrar os arquivos do modelo: ${e.message}"
+        }
+        val param = try {
+            context.assets.open(model.paramAsset).readBytes()
+        } catch (e: Exception) {
+            lastError = "${model.paramAsset} não encontrado em assets"
+            loadedModel = null
             return false
         }
         val bin = try {
-            context.assets.open("realesrgan-x4plus.bin").readBytes()
+            context.assets.open(model.binAsset).readBytes()
         } catch (e: Exception) {
-            lastError = "realesrgan-x4plus.bin não encontrado em assets"
+            lastError = "${model.binAsset} não encontrado em assets"
+            loadedModel = null
             return false
         }
         val ok = nativeLoadModel(param, bin)
         lastError = if (ok) "" else nativeGetLastError()
+        loadedModel = if (ok) model else null
         return ok
     }
 
@@ -159,6 +216,7 @@ object NcnnEngine {
             tileSize = lastTileSize,
             usedVulkan = lastUsedVulkan,
             scale = scale,
+            modelLabel = loadedModel?.label ?: selectedModel.label,
         )
     }
 
@@ -187,10 +245,13 @@ object NcnnEngine {
         val usedVulkan: Boolean,
         /** Ampliação escolhida na tela (2 ou 4). O motor sempre roda 4x. */
         val scale: Int = 4,
+        /** Rótulo do modelo que realmente rodou (2x sempre usa o rápido). */
+        val modelLabel: String = DEFAULT_MODEL.label,
     )
 
     private external fun nativeLoadModel(param: ByteArray, bin: ByteArray): Boolean
     private external fun nativeSetAssetManager(assetManager: Any)
+    private external fun nativeSetModelAssetNames(paramAsset: String, binAsset: String)
     private external fun nativeSetEngine(useVulkan: Boolean)
     private external fun nativeUpscaleImage(
         rgba: ByteArray,

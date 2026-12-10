@@ -22,7 +22,10 @@ import androidx.lifecycle.lifecycleScope
 import br.dev.cleilton.upscaler.batch.BatchManager
 import br.dev.cleilton.upscaler.batch.BatchService
 import br.dev.cleilton.upscaler.domain.UpscaleOutcome
+import br.dev.cleilton.upscaler.engine.DEFAULT_MODEL
 import br.dev.cleilton.upscaler.engine.NcnnEngine
+import br.dev.cleilton.upscaler.engine.UpscaleModel
+import br.dev.cleilton.upscaler.engine.modelForScale
 import br.dev.cleilton.upscaler.ui.MainScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -43,6 +46,8 @@ class MainActivity : ComponentActivity() {
     private var scale by mutableStateOf(4)
     /** Motor escolhido na tela (true = Vulkan, padrão; false = CPU). */
     private var useVulkan by mutableStateOf(true)
+    /** Modelo escolhido na tela (padrão: x4plus; 2x usa sempre o rápido). */
+    private var selectedModel by mutableStateOf<UpscaleModel>(DEFAULT_MODEL)
     /** true quando o app está isento da otimização de bateria. */
     private var batteryExempt by mutableStateOf(false)
 
@@ -95,7 +100,9 @@ class MainActivity : ComponentActivity() {
             "Modelo: verificando assets…"
         }
 
-        // Restaura as pastas lembradas (permissão persistível do SAF).
+        // Restaura o modelo escolhido (persistido) e as pastas lembradas.
+        NcnnEngine.restoreSelectedModel(this)
+        selectedModel = NcnnEngine.selectedModel
         BatchManager.restore(this)
 
         // Lote interrompido pelo sistema (processo morto, serviço não
@@ -137,6 +144,12 @@ class MainActivity : ComponentActivity() {
                 onEngineChange = { newUseVulkan ->
                     useVulkan = newUseVulkan
                     NcnnEngine.setEngine(newUseVulkan)
+                    outcome = null
+                },
+                model = selectedModel,
+                onModelChange = { newModel ->
+                    selectedModel = newModel
+                    NcnnEngine.selectModel(this, newModel)
                     outcome = null
                 },
                 onUpscaleClick = { runUpscale() },
@@ -212,11 +225,14 @@ class MainActivity : ComponentActivity() {
         }
         busy = true
         status = "Carregando modelo…"
+        // 2x usa sempre o modelo rápido (general-x4v3); 4x usa o
+        // modelo escolhido na tela — ver modelForScale.
+        val effectiveModel = modelForScale(scale, selectedModel)
         lifecycleScope.launch(Dispatchers.Default) {
-            val loaded = NcnnEngine.loadModel(this@MainActivity)
+            val loaded = NcnnEngine.loadModel(this@MainActivity, effectiveModel)
             if (!loaded) {
                 withContext(Dispatchers.Main) {
-                    status = "Falha ao carregar modelo: " +
+                    status = "Falha ao carregar modelo ${effectiveModel.label}: " +
                         NcnnEngine.lastError.ifBlank {
                             "sem detalhe (ver logcat: tag UpscalerEngine)"
                         }
@@ -227,14 +243,14 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.Main) {
                 status = "Ampliando ${input.width}×${input.height} → " +
                     "${input.width * scale}×${input.height * scale} (${scale}x, " +
-                    "${if (useVulkan) "Vulkan" else "CPU"})…"
+                    "${if (useVulkan) "Vulkan" else "CPU"}, ${effectiveModel.label})…"
             }
             val result = NcnnEngine.upscale(
                 input, NcnnEngine.totalRamBytes(this@MainActivity), scale,
             )
             withContext(Dispatchers.Main) {
                 if (result == null) {
-                    status = "Falha no upscale (${scale}x): " +
+                    status = "Falha no upscale (${scale}x, ${effectiveModel.label}): " +
                         NcnnEngine.lastError.ifBlank {
                             "sem detalhe (ver logcat: tag UpscalerEngine)"
                         }
@@ -247,12 +263,13 @@ class MainActivity : ComponentActivity() {
                         tileSize = result.tileSize,
                         usedVulkan = result.usedVulkan,
                         scale = result.scale,
+                        modelLabel = result.modelLabel,
                     )
                     status = when {
-                        result.usedVulkan -> "Concluído ${scale}x (Vulkan)."
+                        result.usedVulkan -> "Concluído ${scale}x (Vulkan, ${result.modelLabel})."
                         NcnnEngine.lastCpuFallback ->
-                            "Concluído ${scale}x via CPU — fallback após falha Vulkan."
-                        else -> "Concluído ${scale}x (CPU)."
+                            "Concluído ${scale}x via CPU — fallback após falha Vulkan (${result.modelLabel})."
+                        else -> "Concluído ${scale}x (CPU, ${result.modelLabel})."
                     }
                 }
                 busy = false

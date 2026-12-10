@@ -9,6 +9,7 @@ import androidx.documentfile.provider.DocumentFile
 import br.dev.cleilton.upscaler.domain.BatchItem
 import br.dev.cleilton.upscaler.domain.BatchStatus
 import br.dev.cleilton.upscaler.engine.NcnnEngine
+import br.dev.cleilton.upscaler.engine.modelForScale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -309,6 +310,11 @@ object BatchManager {
         }
         cancelRequested = false
         pauseRequested = false
+        // Modelo efetivo: 2x usa sempre o rápido (general-x4v3); 4x usa
+        // o modelo escolhido na tela (restaurado das configurações, para
+        // a retomada automática após a morte do processo usar o mesmo).
+        NcnnEngine.restoreSelectedModel(context)
+        val effectiveModel = modelForScale(scale, NcnnEngine.selectedModel)
         val startMs = System.currentTimeMillis()
         _state.update {
             it.copy(
@@ -318,7 +324,7 @@ object BatchManager {
                 startedAtMs = startMs,
                 elapsedMs = 0,
                 currentIndex = -1,
-                statusMessage = "Carregando modelo…",
+                statusMessage = "Carregando modelo ${effectiveModel.label}…",
             )
         }
         // Relógio do lote: atualiza o tempo decorrido a cada segundo.
@@ -331,12 +337,12 @@ object BatchManager {
                 }
             }
         }
-        if (!NcnnEngine.loadModel(context)) {
+        if (!NcnnEngine.loadModel(context, effectiveModel)) {
             ticker.cancel()
             _state.update {
                 it.copy(
                     running = false,
-                    statusMessage = "Falha ao carregar modelo: " +
+                    statusMessage = "Falha ao carregar modelo ${effectiveModel.label}: " +
                         NcnnEngine.lastError.ifBlank { "sem detalhe" },
                 )
             }
@@ -394,8 +400,9 @@ object BatchManager {
                         ?: throw IllegalStateException(
                             NcnnEngine.lastError.ifBlank { "falha no upscale" },
                         )
-                    // O modelo só faz 4x de verdade: 2x é a saída 4x
-                    // reduzida pela metade com filtro (bilinear).
+                    // 2x é a saída 4x do modelo rápido reduzida pela
+                    // metade com filtro (bilinear) — o modelo efetivo
+                    // já é o general-x4v3 quando scale == 2.
                     val outBytes = if (scale == 2) {
                         downscalePng(out4x, item.width * 2, item.height * 2)
                     } else {
@@ -439,6 +446,7 @@ object BatchManager {
                 append(if (cancelled) "Lote cancelado. " else "Lote concluído. ")
                 append("$done concluídas, $skipped puladas, $failed falhas")
                 append(" em ${formatDuration(totalMs)}.")
+                append(" Modelo: ${effectiveModel.label}.")
                 if (failed > 0) {
                     append("\nFalhas:")
                     s.items.filter { it.status == BatchStatus.FALHOU }.forEach {
@@ -546,7 +554,7 @@ object BatchManager {
         }
     }
 
-    /** O modelo só faz 4x: 2x é a saída 4x reduzida pela metade. */
+    /** 2x é a saída 4x do modelo rápido reduzida pela metade. */
     private fun downscalePng(png4x: ByteArray, outW: Int, outH: Int): ByteArray {
         val bmp = BitmapFactory.decodeByteArray(png4x, 0, png4x.size)
             ?: throw IllegalStateException("não foi possível decodificar a saída 4x")

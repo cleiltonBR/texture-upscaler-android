@@ -26,8 +26,10 @@ import br.dev.cleilton.upscaler.batch.BatchManager
 import br.dev.cleilton.upscaler.batch.BatchState
 import br.dev.cleilton.upscaler.domain.BatchStatus
 import br.dev.cleilton.upscaler.domain.UpscaleOutcome
+import br.dev.cleilton.upscaler.engine.UPSCALE_MODELS
+import br.dev.cleilton.upscaler.engine.UpscaleModel
 
-/** Fase 1: lote por pasta é a tela principal; a textura de teste vira teste rápido. */
+/** Fase 2: seletor de modelo ao lado de ampliação e motor. */
 @Composable
 fun MainScreen(
     batchState: BatchState,
@@ -48,6 +50,8 @@ fun MainScreen(
     onScaleChange: (Int) -> Unit,
     useVulkan: Boolean,
     onEngineChange: (Boolean) -> Unit,
+    model: UpscaleModel,
+    onModelChange: (UpscaleModel) -> Unit,
     onUpscaleClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -65,7 +69,7 @@ fun MainScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
-            Text("Upscaler — Fase 1 (lote por pasta)")
+            Text("Upscaler — Fase 2 (modelos)")
         }
         // Ampliação e motor valem para o lote e para o teste rápido.
         item {
@@ -132,6 +136,41 @@ fun MainScreen(
                         ) { Text("CPU") }
                     }
                 }
+            }
+        }
+        // Modelo: vale para o 4x (lote e teste rápido). O 2x usa
+        // sempre o modelo rápido (general-x4v3) — é o que deixa o 2x
+        // mais rápido que o 4x no mesmo aparelho.
+        item {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Modelo:")
+                    Spacer(Modifier.width(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (m in UPSCALE_MODELS) {
+                            if (model.id == m.id) {
+                                Button(
+                                    onClick = { onModelChange(m) },
+                                    enabled = !busy && !batchState.running,
+                                ) { Text(m.label) }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onModelChange(m) },
+                                    enabled = !busy && !batchState.running,
+                                ) { Text(m.label) }
+                            }
+                        }
+                    }
+                }
+                Text(model.description)
+                Text("2x usa sempre o modelo rápido (general-x4v3).")
+                Text(
+                    "Créditos: Real-ESRGAN (BSD-3-Clause); UltraSharp e " +
+                        "Remacri (CC-BY-NC-SA-4.0, uso não comercial).",
+                )
             }
         }
         // Pastas (SAF).
@@ -272,6 +311,7 @@ fun MainScreen(
             Text(status)
             outcome?.let {
                 Text("Ampliação: ${it.scale}x")
+                Text("Modelo: ${it.modelLabel}")
                 Text("Tempo: ${it.timeMs} ms")
                 Text("Memória pico: ${it.peakMemoryMb} MB")
                 Text("Tile: ${it.tileSize} px — ${if (it.usedVulkan) "Vulkan" else "CPU"}")

@@ -8,13 +8,16 @@ namespace upscaler {
 
 // L3 — Pipeline de tiling para o upscale.
 //
-// Tile por motor (Fase 1): 256 px em Vulkan, 128 px em CPU. O tile de
-// 256 px crashou o app em "executando rede" na run #9 — mas em CPU, com
-// os workspaces do Winograd/SGEMM x 8 threads no RRDB estourando a
+// Tile por motor (Fase 2): 320 px em Vulkan com 12 GiB ou mais de RAM,
+// 256 px em Vulkan abaixo disso, 128 px em CPU. O tile de 256 px em CPU
+// crashou o app em "executando rede" na run #9 — mas em CPU, com os
+// workspaces do Winograd/SGEMM x 8 threads no RRDB estourando a
 // memória. Em Vulkan (FP16, sem Winograd/SGEMM no caminho oficial) o
-// tile de 256 px (entrada máxima 320x320 com overlap) é o tamanho
-// conservador do oficial — que usa até 400 px. Em CPU fica o 128 px
-// provado no aparelho (16 tiles para 512x512, pico 1681 MB em 4x).
+// tile de 256 px (entrada máxima 320x320 com overlap) era o tamanho
+// conservador do oficial — que usa até 400 px; a Fase 2 sobe para 320 px
+// no aparelho de 16 GiB (entrada máxima 384x384 com overlap). Em CPU
+// fica o 128 px provado no aparelho (16 tiles para 512x512, pico
+// 1681 MB em 4x).
 // O overlap (16-32 px no espaço de entrada) evita costura visível: cada
 // tile é executado com uma borda extra e a costura usa blending linear
 // nas margens sobrepostas.

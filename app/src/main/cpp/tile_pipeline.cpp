@@ -5,11 +5,17 @@
 
 namespace upscaler {
 
-int adaptive_tile_size(int64_t /*total_ram_bytes*/, bool use_vulkan) {
-    // Fase 1: tile por motor — 256 px em Vulkan, 128 px em CPU (ver
-    // tile_pipeline.h). O tile de 256 px em CPU crashou o app na run #9
-    // (Winograd/SGEMM x 8 threads); em Vulkan o oficial usa até 400 px.
-    return use_vulkan ? 256 : 128;
+int adaptive_tile_size(int64_t total_ram_bytes, bool use_vulkan) {
+    // Fase 2: tile Vulkan 320 px com 12 GiB ou mais de RAM (Red Magic
+    // 11 Air tem 16 GiB); abaixo disso, 256 px (o valor provado nas
+    // runs #11/#15). O oficial usa até 400 px; 320 px é um passo
+    // conservador — menos tiles e menos área de overlap recomputada
+    // (o overlap é fixo em 32 px) por imagem, com folga de memória
+    // (o pico em Vulkan era 681 MB com tile 256). Em CPU fica o 128 px
+    // provado no aparelho (o tile de 256 px em CPU crashou na run #9).
+    if (!use_vulkan) return 128;
+    constexpr int64_t kTwelveGiB = 12LL * 1024 * 1024 * 1024;
+    return total_ram_bytes >= kTwelveGiB ? 320 : 256;
 }
 
 bool upscale_rgb_tiled(

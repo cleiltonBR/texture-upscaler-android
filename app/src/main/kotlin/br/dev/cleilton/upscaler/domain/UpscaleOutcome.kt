@@ -12,4 +12,6 @@ data class UpscaleOutcome(
     val usedVulkan: Boolean,
     /** Ampliação escolhida na tela (2 ou 4). */
     val scale: Int = 4,
+    /** Modelo que realmente rodou (2x sempre usa o rápido). */
+    val modelLabel: String = "x4plus (padrão)",
 )

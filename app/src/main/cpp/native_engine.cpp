@@ -70,6 +70,11 @@ std::vector<uint8_t> g_bin_stored;
 AAssetManager* g_asset_mgr = nullptr;
 jobject g_asset_mgr_java = nullptr;
 bool g_loaded_via_asset = false;
+// Nomes dos arquivos do modelo em assets (Fase 2: o modelo é escolhido
+// na tela; o Kotlin registra os nomes via nativeSetModelAssetNames antes
+// do load — o caminho AAsset usa estes nomes, não mais os fixos do x4plus).
+std::string g_param_asset_name = "realesrgan-x4plus.param";
+std::string g_bin_asset_name = "realesrgan-x4plus.bin";
 // Diagnóstico fino do último tile: rc separado de input()/extract() e as
 // dimensões/tipo do Mat de entrada (ver run_tile_once).
 std::string g_last_tile_diag;
@@ -463,17 +468,19 @@ bool load_model_with_mode(bool use_vulkan) {
     g_use_vulkan = use_vulkan && ensure_gpu_instance();
     g_net.opt.use_vulkan_compute = g_use_vulkan;
     if (g_use_vulkan) {
-        // Igual ao construtor do RealESRGAN oficial (realesrgan.cpp):
-        // fp16 packed/storage sim, mas fp16 ARITHMETIC NÃO (false) — o
-        // código anterior usava true, divergência corrigida aqui. int8
-        // fica desligado: o .bin é FP16 e o caminho int8 do oficial só
-        // existe para o preproc/postproc em shader, que não usamos.
-        // Winograd/SGEMM: o oficial não os toca, então ficam nos padrões
-        // do ncnn — não são reativados nem desligados aqui. A saída em
-        // FP16/empacotada é normalizada em run_tile_once antes de ler.
+        // Fase 2: fp16 ARITHMETIC ligado (antes false, igual ao oficial).
+        // Ganho esperado de velocidade em Vulkan; o crash da run #8 NÃO
+        // volta por aqui — ele era ler a saída em FP16/empacotada como
+        // float*, e a normalização em run_tile_once (cast fp16->fp32 +
+        // convert_packing antes de qualquer leitura) continua intacta.
+        // Divergência deliberada do oficial: validar no aparelho tempo
+        // E qualidade visual — se aparecer artefato, voltar para false.
+        // fp16 packed/storage continuam true (igual ao oficial). int8
+        // fica desligado (o .bin é FP16) e Winograd/SGEMM ficam nos
+        // padrões do ncnn (o oficial não os toca em Vulkan).
         g_net.opt.use_fp16_packed = true;
         g_net.opt.use_fp16_storage = true;
-        g_net.opt.use_fp16_arithmetic = false;
+        g_net.opt.use_fp16_arithmetic = true;
     } else {
         // CPU, Fase 0: sem Winograd e sem SGEMM. Os dois são "may
         // consume more memory" (option.h) e ficam ligados por padrão;
@@ -492,11 +499,11 @@ bool load_model_with_mode(bool use_vulkan) {
 
     bool loaded = false;
     if (g_asset_mgr != nullptr) {
-        const int param_rc =
-            g_net.load_param(g_asset_mgr, "realesrgan-x4plus.param");
+        const int param_rc = g_net.load_param(g_asset_mgr,
+                                              g_param_asset_name.c_str());
         const int model_rc =
             (param_rc == 0)
-                ? g_net.load_model(g_asset_mgr, "realesrgan-x4plus.bin")
+                ? g_net.load_model(g_asset_mgr, g_bin_asset_name.c_str())
                 : -1;
         if (param_rc == 0 && model_rc == 0) {
             loaded = true;
@@ -575,6 +582,29 @@ bool load_model_from_memory(const uint8_t* param, size_t param_size,
     // em run_tile_once, então o Vulkan pode voltar com segurança. Se a
     // inferência Vulkan falhar, o fallback CPU em upscale_rgba assume.
     return load_model_with_mode(g_want_vulkan);
+}
+
+// Registra os nomes dos arquivos do modelo em assets (Fase 2).
+// Chamado pelo Kotlin antes de cada loadModel; vale para o próximo
+// carregamento da rede (caminho AAsset e mensagens de erro).
+void nativeSetModelAssetNames(JNIEnv* env, jobject /*thiz*/,
+                             jstring param_asset, jstring bin_asset) {
+    if (param_asset != nullptr) {
+        const char* p = env->GetStringUTFChars(param_asset, nullptr);
+        if (p != nullptr) {
+            g_param_asset_name = p;
+            env->ReleaseStringUTFChars(param_asset, p);
+        }
+    }
+    if (bin_asset != nullptr) {
+        const char* b = env->GetStringUTFChars(bin_asset, nullptr);
+        if (b != nullptr) {
+            g_bin_asset_name = b;
+            env->ReleaseStringUTFChars(bin_asset, b);
+        }
+    }
+    LOGI("arquivos do modelo: %s / %s", g_param_asset_name.c_str(),
+         g_bin_asset_name.c_str());
 }
 
 // Registra o motor escolhido na tela (true = Vulkan, false = CPU).
@@ -763,6 +793,8 @@ const JNINativeMethod kMethods[] = {
      reinterpret_cast<void*>(nativeLoadModel)},
     {"nativeSetAssetManager", "(Ljava/lang/Object;)V",
      reinterpret_cast<void*>(nativeSetAssetManager)},
+    {"nativeSetModelAssetNames", "(Ljava/lang/String;Ljava/lang/String;)V",
+     reinterpret_cast<void*>(nativeSetModelAssetNames)},
     {"nativeSetEngine", "(Z)V",
      reinterpret_cast<void*>(nativeSetEngine)},
     {"nativeUpscaleImage", "([BIIZJ)[B",
