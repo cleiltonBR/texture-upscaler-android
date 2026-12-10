@@ -8,12 +8,12 @@ Documento de proveniência, licença, hashes e comandos. Gerado em 2026-12-09.
 |---|---|
 | Arquivos | `ultrasharp-4x.param` (165.579 bytes) e `ultrasharp-4x.bin` (33.424.520 bytes, ~31,9 MB, FP16) |
 | SHA-256 (.param) | `0332002123306541c803cd675280eee7f9cdd96f0804a47129f86ebbf9ed4174` |
-| SHA-256 (.bin) | `fb3e279d40d4cddb44db4e684d59e68d0aa39852c8cc14dc3f23ccc7e6eee9c1` |
+| SHA-256 (.bin) | `713ce69a8642b1907cc24da7573560dcc933faf0c74e48ab0b3b379245618701` |
 | Origem | `Kim2091/UltraSharp`, pasta `NCNN/4x-UltraSharp-fp16.param` e `4x-UltraSharp-fp16.bin` (Hugging Face) |
 | URLs exatas | https://huggingface.co/Kim2091/UltraSharp/resolve/main/NCNN/4x-UltraSharp-fp16.param e https://huggingface.co/Kim2091/UltraSharp/resolve/main/NCNN/4x-UltraSharp-fp16.bin |
 | Autor | Kim2091 |
 | Arquitetura | RRDBNet (ESRGAN), ~16,7 M de parâmetros, escala 4× |
-| Verificação | O mesmo par de arquivos é distribuído pelo Upscayl (`upscayl/upscayl`, `resources/models/ultrasharp-4x.param`/`.bin`) — baixado das duas fontes e comparado: idênticos (o .param confere byte a byte; o .bin tem o mesmo SHA-256 nas duas fontes). |
+| Verificação | O `.param` também é distribuído pelo Upscayl (`upscayl/upscayl`, `resources/models/ultrasharp-4x.param`/`.bin`) e confere byte a byte nas duas fontes. O `.bin`, porém, **difere** entre as fontes (~25% dos bytes): são exportações diferentes do mesmo modelo. O SHA-256 desta tabela é o do arquivo do **Hugging Face (Kim2091/UltraSharp), que é o usado pelo CI**; o da cópia espelho do Upscayl é `fb3e279d40d4cddb44db4e684d59e68d0aa39852c8cc14dc3f23ccc7e6eee9c1`. |
 
 ## Verificação do .param (local, 2026-12-09)
 
