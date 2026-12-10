@@ -124,7 +124,7 @@ jobs:
         # então dar chmod aqui (run #3 falhou com Permission denied, 126).
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace --no-daemon
+          ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
