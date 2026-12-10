@@ -39,6 +39,9 @@ jobs:
           unzip -o -q ncnn-20261020-android-vulkan.zip
 
       - name: Download Real-ESRGAN x4plus model (official ncnn-vulkan zip)
+        # O .bin (33 MB, binário) não vai para o repositório: o conector do
+        # GitHub só envia arquivos UTF-8. O CI baixa o zip oficial e extrai
+        # .param/.bin dele (SHA do zip conferido em models/realesrgan-x4plus/ORIGEM.md).
         run: |
           curl -L -o /tmp/realesrgan-ncnn-vulkan.zip \
             https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip
@@ -51,13 +54,51 @@ jobs:
           cp "$PARAM" "$BIN" app/src/main/assets/
           echo "modelo copiado para assets: $PARAM $BIN"
 
+      - name: Download Fase 2 models (UltraSharp, Remacri, general-x4v3)
+        # Fase 2: os .bin dos novos modelos também não vão para o
+        # repositório (binários). O CI baixa cada par .param/.bin da
+        # fonte, confere o SHA-256 (ver models/*/ORIGEM.md) e copia
+        # para assets com os nomes que o app espera. Atenção: o zip
+        # oficial do passo anterior NÃO contém o general-x4v3
+        # (verificado no conteúdo do zip) — por isso ele vem de fonte
+        # separada (upscayl/custom-models).
+        run: |
+          mkdir -p app/src/main/assets /tmp/fase2-models
+          cd /tmp/fase2-models
+          curl -L -o ultrasharp-4x.param \
+            https://huggingface.co/Kim2091/UltraSharp/resolve/main/NCNN/4x-UltraSharp-fp16.param
+          curl -L -o ultrasharp-4x.bin \
+            https://huggingface.co/Kim2091/UltraSharp/resolve/main/NCNN/4x-UltraSharp-fp16.bin
+          curl -L -o remacri-4x.param \
+            https://raw.githubusercontent.com/upscayl/upscayl/main/resources/models/remacri-4x.param
+          curl -L -o remacri-4x.bin \
+            https://raw.githubusercontent.com/upscayl/upscayl/main/resources/models/remacri-4x.bin
+          curl -L -o realesr-general-x4v3.param \
+            https://raw.githubusercontent.com/upscayl/custom-models/main/models/RealESRGAN_General_x4_v3.param
+          curl -L -o realesr-general-x4v3.bin \
+            https://raw.githubusercontent.com/upscayl/custom-models/main/models/RealESRGAN_General_x4_v3.bin
+          echo "0332002123306541c803cd675280eee7f9cdd96f0804a47129f86ebbf9ed4174  ultrasharp-4x.param" | sha256sum -c -
+          echo "fb3e279d40d4cddb44db4e684d59e68d0aa39852c8cc14dc3f23ccc7e6eee9c1  ultrasharp-4x.bin" | sha256sum -c -
+          echo "859ecba5b3592ecf3e76c93bed65e9f627b5236dd696aae5a84ecf8c93ab65ce  remacri-4x.param" | sha256sum -c -
+          echo "a43be595c0d743314c30b50fe7ef188be0c61cc55c46ce81adb79ba4b3c3fb7a  remacri-4x.bin" | sha256sum -c -
+          echo "22174924330297357434ad21ed0af7f4b820008d2a502b492754d130d4142714  realesr-general-x4v3.param" | sha256sum -c -
+          echo "85ee266b632a765a725425ba6a5620c088c8aa2939a03063b2d83b3462724cc1  realesr-general-x4v3.bin" | sha256sum -c -
+          cp ultrasharp-4x.param ultrasharp-4x.bin \
+            remacri-4x.param remacri-4x.bin \
+            realesr-general-x4v3.param realesr-general-x4v3.bin \
+            "$GITHUB_WORKSPACE/app/src/main/assets/"
+          ls -l "$GITHUB_WORKSPACE/app/src/main/assets/"
+
       - name: Decode reference texture into assets
+        # A textura de referência é binária e também não vai para o repo:
+        # ela está como base64 em models/realesrgan-x4plus/referencia_512.png.b64.
         run: |
           mkdir -p app/src/main/assets
           base64 -d models/realesrgan-x4plus/referencia_512.png.b64 > app/src/main/assets/referencia_512.png
           sha256sum app/src/main/assets/referencia_512.png
 
       - name: Download Gradle wrapper jar (not in repo)
+        # O gradle-wrapper.jar é binário e não vai para o repositório.
         run: |
           if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
             curl -L -o gradle/wrapper/gradle-wrapper.jar \
@@ -70,6 +111,12 @@ jobs:
           ls -l app/src/main/assets/
           test -f app/src/main/assets/realesrgan-x4plus.bin
           test -f app/src/main/assets/realesrgan-x4plus.param
+          test -f app/src/main/assets/ultrasharp-4x.bin
+          test -f app/src/main/assets/ultrasharp-4x.param
+          test -f app/src/main/assets/remacri-4x.bin
+          test -f app/src/main/assets/remacri-4x.param
+          test -f app/src/main/assets/realesr-general-x4v3.bin
+          test -f app/src/main/assets/realesr-general-x4v3.param
           test -f app/src/main/assets/referencia_512.png
 
       - name: Build debug APK
