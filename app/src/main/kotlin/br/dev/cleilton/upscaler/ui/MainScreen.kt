@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +32,7 @@ import br.dev.cleilton.upscaler.engine.UPSCALE_MODELS
 import br.dev.cleilton.upscaler.engine.UpscaleModel
 
 /** Fase 2: seletor de modelo ao lado de ampliação e motor. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MainScreen(
     batchState: BatchState,
@@ -149,7 +152,7 @@ fun MainScreen(
                 ) {
                     Text("Modelo:")
                     Spacer(Modifier.width(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (m in UPSCALE_MODELS) {
                             if (model.id == m.id) {
                                 Button(
