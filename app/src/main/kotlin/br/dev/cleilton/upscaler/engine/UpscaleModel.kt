@@ -9,7 +9,7 @@ package br.dev.cleilton.upscaler.engine
  * .param/.bin carregados. O alfa continua em passe separado, igual
  * para todos (nenhum modelo processa alfa).
  *
- * Licenças (verificadas em 2026-12-09, ver models/*/ORIGEM.md):
+ * Licenças (verificadas em 2026-12-09, ver ORIGEM.md de cada modelo):
  * - x4plus e general-x4v3: BSD-3-Clause (Real-ESRGAN, Xintao Wang) —
  *   distribuição livre com crédito.
  * - UltraSharp e Remacri: CC-BY-NC-SA-4.0 — uso NÃO comercial,
