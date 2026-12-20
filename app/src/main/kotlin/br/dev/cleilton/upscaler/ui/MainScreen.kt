@@ -2,17 +2,25 @@ package br.dev.cleilton.upscaler.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,9 +39,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import br.dev.cleilton.upscaler.batch.BatchManager
@@ -313,28 +326,16 @@ fun MainScreen(
                 ) { Text("Permitir rodar com a tela bloqueada") }
             }
         }
-        // Antes/depois do último item concluído.
+        // Antes/depois do último item concluído, com comparação
+        // deslizante (arrastar a linha para um lado e para o outro).
         if (batchState.lastBefore != null && batchState.lastAfter != null) {
             item {
                 Text("Última concluída: ${batchState.lastItemName ?: ""}")
-                Row(Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Antes")
-                        Image(
-                            bitmap = batchState.lastBefore.asImageBitmap(),
-                            contentDescription = "Textura original",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text("Depois")
-                        Image(
-                            bitmap = batchState.lastAfter.asImageBitmap(),
-                            contentDescription = "Textura ampliada",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
+                Text("Arraste a linha para comparar antes e depois.")
+                BeforeAfterSlider(
+                    before = batchState.lastBefore,
+                    after = batchState.lastAfter,
+                )
             }
         }
         // Lista de arquivos, com miniatura (PNG e DDS) e toque para
@@ -379,31 +380,22 @@ fun MainScreen(
                 Text("Tile: ${it.tileSize} px — ${if (it.usedVulkan) "Vulkan" else "CPU"}")
                 Text("Saída: ${it.upscaled.width}×${it.upscaled.height}")
             }
-            Row(Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f)) {
-                    Text("Antes (${original?.width ?: 512}×${original?.height ?: 512})")
-                    original?.let {
-                        Image(
-                            bitmap = it.asImageBitmap(),
-                            contentDescription = "Textura original",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-                Column(Modifier.weight(1f)) {
-                    val outW = outcome?.upscaled?.width
-                        ?: (original?.width ?: 512) * scale
-                    val outH = outcome?.upscaled?.height
-                        ?: (original?.height ?: 512) * scale
-                    Text("Depois (${outW}×${outH})")
-                    outcome?.upscaled?.let {
-                        Image(
-                            bitmap = it.asImageBitmap(),
-                            contentDescription = "Textura ampliada",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
+            val originalBmp = original
+            val upscaledBmp = outcome?.upscaled
+            if (originalBmp != null && upscaledBmp != null) {
+                Text(
+                    "Antes (${originalBmp.width}×${originalBmp.height}) × " +
+                        "Depois (${upscaledBmp.width}×${upscaledBmp.height}) — " +
+                        "arraste a linha para comparar.",
+                )
+                BeforeAfterSlider(before = originalBmp, after = upscaledBmp)
+            } else if (originalBmp != null) {
+                Text("Antes (${originalBmp.width}×${originalBmp.height})")
+                Image(
+                    bitmap = originalBmp.asImageBitmap(),
+                    contentDescription = "Textura original",
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }
@@ -445,6 +437,31 @@ private fun TexturePreviewDialog(item: BatchItem, onClose: () -> Unit) {
             loadTextureBitmap(context, item, maxSize = 1024)
         }
     }
+    // Se a versão ampliada já existe na saída, a comparação é
+    // deslizante: original de um lado da linha, ampliada do outro.
+    val outputImage by produceState<Bitmap?>(initialValue = null, item.inputUri) {
+        value = withContext(Dispatchers.IO) {
+            val uri = BatchManager.outputFileUri(context, item) ?: return@withContext null
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= 1024 ||
+                    bounds.outHeight / (sample * 2) >= 1024
+                ) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, opts)
+                }
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
     Dialog(onDismissRequest = onClose) {
         Surface {
             Column(
@@ -460,21 +477,101 @@ private fun TexturePreviewDialog(item: BatchItem, onClose: () -> Unit) {
                         " — ${batchStatusText(item)}",
                 )
                 val bmp = image
-                if (bmp != null) {
-                    Image(
+                val outBmp = outputImage
+                when {
+                    bmp != null && outBmp != null -> {
+                        Text("Arraste a linha: antes × depois da ampliação.")
+                        BeforeAfterSlider(before = bmp, after = outBmp)
+                    }
+                    bmp != null -> Image(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = item.name,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                } else {
-                    Text("Carregando imagem…")
+                    else -> Text("Carregando imagem…")
                 }
                 Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
                     Text("Fechar")
                 }
             }
         }
+    }
+}
+
+/**
+ * Comparação antes/depois deslizante: a imagem ampliada ocupa a área
+ * toda e a original aparece à esquerda da linha; arrastar o dedo (ou
+ * tocar) move a linha para um lado e para o outro.
+ */
+@Composable
+private fun BeforeAfterSlider(before: Bitmap, after: Bitmap) {
+    var fraction by remember(before, after) { mutableStateOf(0.5f) }
+    val aspect = if (after.height > 0) {
+        after.width.toFloat() / after.height.toFloat()
+    } else {
+        1f
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(aspect)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    if (size.width > 0) {
+                        fraction = (offset.x / size.width).coerceIn(0f, 1f)
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    if (size.width > 0) {
+                        fraction = (change.position.x / size.width).coerceIn(0f, 1f)
+                    }
+                    change.consume()
+                }
+            },
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val dst = IntSize(size.width.toInt(), size.height.toInt())
+            drawImage(after.asImageBitmap(), dstSize = dst)
+            clipRect(right = size.width * fraction) {
+                drawImage(before.asImageBitmap(), dstSize = dst)
+            }
+            val x = size.width * fraction
+            drawLine(
+                color = Color.White,
+                start = Offset(x, 0f),
+                end = Offset(x, size.height),
+                strokeWidth = 4f,
+            )
+            drawCircle(
+                color = Color.White,
+                radius = 28f,
+                center = Offset(x, size.height / 2f),
+            )
+            drawCircle(
+                color = Color(0xFF2E7D32),
+                radius = 22f,
+                center = Offset(x, size.height / 2f),
+            )
+        }
+        Text(
+            "Antes",
+            color = Color.White,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+        )
+        Text(
+            "Depois",
+            color = Color.White,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+        )
     }
 }
 

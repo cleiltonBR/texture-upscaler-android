@@ -554,6 +554,21 @@ object BatchManager {
     }
 
     /**
+     * URI do arquivo já ampliado deste item na pasta de saída, se
+     * existir. É o que alimenta a comparação antes/depois deslizante
+     * do visualizador.
+     */
+    fun outputFileUri(context: Context, item: BatchItem): Uri? {
+        val outputUri = _state.value.outputUri ?: return null
+        val outRoot = DocumentFile.fromTreeUri(context, outputUri) ?: return null
+        val rel = item.outputRelativePath
+        val dir = navigate(outRoot, rel.substringBeforeLast('/', ""), false)
+            ?: return null
+        val file = dir.findFile(rel.substringAfterLast('/')) ?: return null
+        return if (file.exists()) file.uri else null
+    }
+
+    /**
      * Navega (e, se [create] for true, cria) as subpastas do caminho
      * relativo dentro da pasta de saída. Retorna null se não conseguir.
      */
