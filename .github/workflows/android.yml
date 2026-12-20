@@ -1,4 +1,4 @@
-name: Android (Fase 0)
+name: Android (UpscaleX)
 
 on:
   push:
@@ -119,6 +119,18 @@ jobs:
           test -f app/src/main/assets/realesr-general-x4v3.param
           test -f app/src/main/assets/referencia_512.png
 
+      - name: Decode launcher icons
+        run: |
+          for f in icons/*.b64; do
+            name=$(basename "$f" .png.b64)
+            rest=${name#mipmap-}
+            density=${rest%%-*}
+            file=${rest#*-}
+            mkdir -p "app/src/main/res/mipmap-$density"
+            base64 -d "$f" > "app/src/main/res/mipmap-$density/$file.png"
+          done
+          ls app/src/main/res/mipmap-xxxhdpi/
+
       - name: Build debug APK
         # O gradlew perde o bit de execução no envio via API do GitHub,
         # então dar chmod aqui (run #3 falhou com Permission denied, 126).
@@ -126,8 +138,11 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
 
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk UpscaleX.apk
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: upscaler-fase0-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: UpscaleX
+          path: UpscaleX.apk
