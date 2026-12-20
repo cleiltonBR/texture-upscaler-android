@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import br.dev.cleilton.upscaler.domain.BatchItem
 import br.dev.cleilton.upscaler.domain.BatchStatus
+import br.dev.cleilton.upscaler.engine.DdsDecoder
 import br.dev.cleilton.upscaler.engine.NcnnEngine
 import br.dev.cleilton.upscaler.engine.RECOMMENDED_LABEL
 import br.dev.cleilton.upscaler.engine.RECOMMENDED_PAIR
@@ -164,11 +165,11 @@ object BatchManager {
     // Varredura
     // ------------------------------------------------------------------
 
-    /** Lista os PNGs da pasta de entrada (recursiva, ordem alfabética). */
+    /** Lista as texturas (PNG e DDS) da pasta de entrada (recursiva, ordem alfabética). */
     fun scan(context: Context) {
         val inputUri = _state.value.inputUri ?: return
         scope.launch {
-            _state.update { it.copy(scanning = true, statusMessage = "Listando PNGs…") }
+            _state.update { it.copy(scanning = true, statusMessage = "Listando texturas…") }
             val items = scanTree(context, inputUri)
             updateScanResult(items)
         }
@@ -182,7 +183,7 @@ object BatchManager {
      */
     suspend fun rescanSync(context: Context) {
         val inputUri = _state.value.inputUri ?: return
-        _state.update { it.copy(scanning = true, statusMessage = "Listando PNGs…") }
+        _state.update { it.copy(scanning = true, statusMessage = "Listando texturas…") }
         val items = scanTree(context, inputUri)
         updateScanResult(items)
     }
@@ -190,14 +191,16 @@ object BatchManager {
     private fun updateScanResult(items: List<BatchItem>) {
         val pending = items.count { it.status == BatchStatus.PENDENTE }
         val skipped = items.count { it.status == BatchStatus.PULADA }
+        val dds = items.count { it.isDds }
         _state.update {
             it.copy(
                 items = items,
                 scanning = false,
                 statusMessage = if (items.isEmpty()) {
-                    "Nenhum PNG encontrado na pasta de entrada."
+                    "Nenhuma textura (PNG ou DDS) encontrada na pasta de entrada."
                 } else {
-                    "${items.size} PNGs — $pending para ampliar, $skipped já existem na saída."
+                    "${items.size} texturas (${items.size - dds} PNG, $dds DDS) — " +
+                        "$pending para ampliar, $skipped já existem na saída."
                 },
             )
         }
@@ -206,27 +209,57 @@ object BatchManager {
     private fun scanTree(context: Context, inputUri: Uri): List<BatchItem> {
         val root = DocumentFile.fromTreeUri(context, inputUri) ?: return emptyList()
         val found = mutableListOf<Pair<DocumentFile, String>>()
-        collectPngs(root, "", found)
+        collectTextures(root, "", found)
         found.sortBy { it.second }
         val outRoot = _state.value.outputUri
             ?.let { DocumentFile.fromTreeUri(context, it) }
         return found.map { (file, rel) ->
-            val (w, h) = pngBounds(context, file.uri)
             val name = file.name ?: rel.substringAfterLast('/')
-            val skipped = outRoot != null && outputExists(outRoot, rel)
-            BatchItem(
+            val isDds = name.endsWith(".dds", ignoreCase = true)
+            val probe = if (isDds) ddsProbe(context, file.uri) else null
+            val (w, h) = when {
+                probe != null -> probe.first to probe.second
+                isDds -> 0 to 0
+                else -> pngBounds(context, file.uri)
+            }
+            val item = BatchItem(
                 inputUri = file.uri,
                 relativePath = rel,
                 name = name,
                 width = w,
                 height = h,
+                isDds = isDds,
+                formatLabel = probe?.third,
+            )
+            val skipped = outRoot != null &&
+                outputExists(outRoot, item.outputRelativePath)
+            item.copy(
                 status = if (skipped) BatchStatus.PULADA else BatchStatus.PENDENTE,
                 error = if (skipped) "já existe na saída" else null,
             )
         }
     }
 
-    private fun collectPngs(
+    /** Lê só o cabeçalho do DDS (dimensões e formato) para a lista. */
+    private fun ddsProbe(context: Context, uri: Uri): Triple<Int, Int, String>? {
+        return try {
+            val head = context.contentResolver.openInputStream(uri)?.use { input ->
+                val buf = ByteArray(256)
+                var read = 0
+                while (read < buf.size) {
+                    val n = input.read(buf, read, buf.size - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                buf.copyOf(read)
+            } ?: return null
+            DdsDecoder.probe(head)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun collectTextures(
         dir: DocumentFile,
         rel: String,
         out: MutableList<Pair<DocumentFile, String>>,
@@ -239,9 +272,10 @@ object BatchManager {
         for (f in children) {
             try {
                 if (f.isDirectory) {
-                    collectPngs(f, rel + (f.name ?: "") + "/", out)
+                    collectTextures(f, rel + (f.name ?: "") + "/", out)
                 } else if (f.isFile &&
-                    f.name?.endsWith(".png", ignoreCase = true) == true
+                    (f.name?.endsWith(".png", ignoreCase = true) == true ||
+                        f.name?.endsWith(".dds", ignoreCase = true) == true)
                 ) {
                     out += f to (rel + (f.name ?: ""))
                 }
@@ -399,15 +433,35 @@ object BatchManager {
                 val t0 = System.currentTimeMillis()
                 try {
                     // Re-checa a saída: pode ter surgido durante o lote.
-                    if (outputExists(outRoot, item.relativePath)) {
+                    // (DDS sai como PNG com o mesmo nome base.)
+                    if (outputExists(outRoot, item.outputRelativePath)) {
                         updateItem(i) {
                             it.copy(status = BatchStatus.PULADA, error = "já existe na saída")
                         }
                         continue
                     }
-                    val bytes = context.contentResolver.openInputStream(item.inputUri)
+                    val fileBytes = context.contentResolver.openInputStream(item.inputUri)
                         ?.use { it.readBytes() }
                         ?: throw IllegalStateException("não foi possível ler o arquivo")
+                    // DDS é decodificado aqui e vira PNG em memória: o
+                    // motor de upscale trabalha sempre com PNG.
+                    val bytes = if (item.isDds) {
+                        val decoded = DdsDecoder.decode(fileBytes)
+                            ?: throw IllegalStateException(
+                                "DDS ilegível: ${DdsDecoder.lastError}",
+                            )
+                        val stream = ByteArrayOutputStream()
+                        val ok = decoded.bitmap.compress(
+                            Bitmap.CompressFormat.PNG, 100, stream,
+                        )
+                        decoded.bitmap.recycle()
+                        if (!ok) {
+                            throw IllegalStateException("falha ao converter o DDS para PNG")
+                        }
+                        stream.toByteArray()
+                    } else {
+                        fileBytes
+                    }
                     val out4x = if (combined) {
                         NcnnEngine.upscalePngCombined(context, bytes, totalRam)
                     } else {
@@ -423,7 +477,7 @@ object BatchManager {
                     } else {
                         out4x
                     }
-                    writeOutput(context, outRoot, item.relativePath, outBytes)
+                    writeOutput(context, outRoot, item.outputRelativePath, outBytes)
                     val dt = System.currentTimeMillis() - t0
                     updateItem(i) {
                         it.copy(

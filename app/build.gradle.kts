@@ -38,8 +38,8 @@ android {
         // versionCode NÃO usa o número da run do GitHub: isso causou
         // problema de downgrade no HakuX. Sobe manualmente a cada
         // entrega (builds instaladas até aqui têm versionCode <= 4).
-        versionCode = 6
-        versionName = "0.4.0-recomendado"
+        versionCode = 7
+        versionName = "0.5.0-dds"
 
         ndk {
             // Fase 0: somente arm64-v8a (aparelho-alvo Red Magic 11 Air).

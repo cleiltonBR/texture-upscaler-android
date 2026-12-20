@@ -1,7 +1,9 @@
 package br.dev.cleilton.upscaler.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -12,26 +14,40 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import br.dev.cleilton.upscaler.batch.BatchManager
 import br.dev.cleilton.upscaler.batch.BatchState
+import br.dev.cleilton.upscaler.domain.BatchItem
 import br.dev.cleilton.upscaler.domain.BatchStatus
 import br.dev.cleilton.upscaler.domain.UpscaleOutcome
+import br.dev.cleilton.upscaler.engine.DdsDecoder
 import br.dev.cleilton.upscaler.engine.RECOMMENDED_DESCRIPTION
 import br.dev.cleilton.upscaler.engine.RECOMMENDED_LABEL
 import br.dev.cleilton.upscaler.engine.UPSCALE_MODELS
 import br.dev.cleilton.upscaler.engine.UpscaleModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Fase 2: seletor de modelo ao lado de ampliação e motor. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -68,6 +84,10 @@ fun MainScreen(
     val failed = batchState.items.count { it.status == BatchStatus.FALHOU }
     val sameFolder = batchState.inputUri != null &&
         batchState.inputUri == batchState.outputUri
+    // Textura aberta em tela cheia (toque num item da lista). É assim
+    // que dá para ver qual textura é, inclusive DDS, que o Android
+    // não abre sozinho.
+    var previewItem by remember { mutableStateOf<BatchItem?>(null) }
 
     LazyColumn(
         modifier = modifier
@@ -231,12 +251,13 @@ fun MainScreen(
                 enabled = batchState.inputUri != null &&
                     !batchState.scanning && !batchState.running,
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (batchState.scanning) "Listando…" else "Listar PNGs") }
+            ) { Text(if (batchState.scanning) "Listando…" else "Listar texturas") }
             Text(batchState.statusMessage)
             if (batchState.items.isNotEmpty()) {
                 Text(
-                    "${batchState.items.size} PNGs — $pending para ampliar, " +
-                        "$done concluídas, $skipped puladas, $failed falhas.",
+                    "${batchState.items.size} texturas — $pending para ampliar, " +
+                        "$done concluídas, $skipped puladas, $failed falhas. " +
+                        "Toque numa textura para ver a imagem.",
                 )
             }
         }
@@ -316,13 +337,26 @@ fun MainScreen(
                 }
             }
         }
-        // Lista de arquivos.
+        // Lista de arquivos, com miniatura (PNG e DDS) e toque para
+        // ver a textura em tela cheia.
         items(batchState.items, key = { it.relativePath }) { item ->
-            Column(Modifier.fillMaxWidth()) {
-                Text(item.relativePath)
-                Text(
-                    "${item.width}×${item.height} — ${batchStatusText(item)}",
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { previewItem = item }
+                    .padding(vertical = 4.dp),
+            ) {
+                TextureThumbnail(item)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(item.relativePath)
+                    Text(
+                        "${item.width}×${item.height}" +
+                            (item.formatLabel?.let { " — DDS $it" } ?: " — PNG") +
+                            " — ${batchStatusText(item)}",
+                    )
+                }
             }
         }
         // Teste rápido (textura fixa da Fase 0).
@@ -373,6 +407,123 @@ fun MainScreen(
             }
         }
     }
+
+    // Visualizador de textura (PNG e DDS) em tela cheia.
+    previewItem?.let { item ->
+        TexturePreviewDialog(item = item, onClose = { previewItem = null })
+    }
+}
+
+/** Miniatura de 64dp da textura, carregada sob demanda (só as visíveis). */
+@Composable
+private fun TextureThumbnail(item: BatchItem) {
+    val context = LocalContext.current
+    val thumb by produceState<Bitmap?>(initialValue = null, item.inputUri) {
+        value = withContext(Dispatchers.IO) {
+            loadTextureBitmap(context, item, maxSize = 128)
+        }
+    }
+    val bmp = thumb
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = item.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(64.dp),
+        )
+    } else {
+        Spacer(Modifier.size(64.dp))
+    }
+}
+
+/** Textura em tela cheia: imagem grande, nome, dimensões e formato. */
+@Composable
+private fun TexturePreviewDialog(item: BatchItem, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val image by produceState<Bitmap?>(initialValue = null, item.inputUri) {
+        value = withContext(Dispatchers.IO) {
+            loadTextureBitmap(context, item, maxSize = 1024)
+        }
+    }
+    Dialog(onDismissRequest = onClose) {
+        Surface {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(item.relativePath)
+                Text(
+                    "${item.width}×${item.height}" +
+                        (item.formatLabel?.let { " — DDS $it" } ?: " — PNG") +
+                        " — ${batchStatusText(item)}",
+                )
+                val bmp = image
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Text("Carregando imagem…")
+                }
+                Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
+                    Text("Fechar")
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Lê a textura do disco e devolve a imagem limitada a [maxSize] no
+ * maior lado. DDS passa pelo [DdsDecoder]; PNG pelo BitmapFactory
+ * com amostragem. Retorna null se não conseguir ler.
+ */
+private fun loadTextureBitmap(
+    context: android.content.Context,
+    item: BatchItem,
+    maxSize: Int,
+): Bitmap? {
+    return try {
+        if (item.isDds) {
+            val bytes = context.contentResolver.openInputStream(item.inputUri)
+                ?.use { it.readBytes() } ?: return null
+            val decoded = DdsDecoder.decode(bytes)?.bitmap ?: return null
+            scaleDown(decoded, maxSize)
+        } else {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(item.inputUri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= maxSize ||
+                bounds.outHeight / (sample * 2) >= maxSize
+            ) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            context.contentResolver.openInputStream(item.inputUri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+private fun scaleDown(bitmap: Bitmap, maxSize: Int): Bitmap {
+    val largest = maxOf(bitmap.width, bitmap.height)
+    if (largest <= maxSize) return bitmap
+    val factor = maxSize.toFloat() / largest
+    val w = (bitmap.width * factor).toInt().coerceAtLeast(1)
+    val h = (bitmap.height * factor).toInt().coerceAtLeast(1)
+    val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+    if (scaled !== bitmap) bitmap.recycle()
+    return scaled
 }
 
 private fun batchStatusText(item: br.dev.cleilton.upscaler.domain.BatchItem): String {
