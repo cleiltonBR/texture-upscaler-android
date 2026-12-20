@@ -109,7 +109,7 @@ fun MainScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
-            Text("Upscaler — Fase 2 (modelos)")
+            Text("UpscaleX")
         }
         // Ampliação e motor valem para o lote e para o teste rápido.
         item {
