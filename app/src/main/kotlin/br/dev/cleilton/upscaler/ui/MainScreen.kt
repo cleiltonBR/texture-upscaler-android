@@ -223,14 +223,17 @@ fun MainScreen(
                 Text(
                     "Guia rápido: Recomendado = nitidez sem distorcer " +
                         "(dois modelos combinados, dobro do tempo). " +
+                        "Siax = textura de jogo. RealESRNet = mais fiel. " +
+                        "Nomos8kSC = detalhe fotográfico. " +
                         "UltraSharp = mais nítido, pode criar halo. " +
                         "Remacri = mais natural. x4plus = equilíbrio. " +
-                        "x4v3 = rápido.",
+                        "HFA2k e AnimeVideo = desenho. x4v3 = rápido.",
                 )
                 Text("2x usa sempre o modelo rápido (general-x4v3).")
                 Text(
-                    "Créditos: Real-ESRGAN (BSD-3-Clause); UltraSharp e " +
-                        "Remacri (CC-BY-NC-SA-4.0, uso não comercial).",
+                    "Créditos: Real-ESRGAN (BSD-3-Clause); NMKD Siax " +
+                        "(WTFPL); Nomos8kSC e HFA2k de Phhofm (CC-BY-4.0); " +
+                        "UltraSharp e Remacri (CC-BY-NC-SA-4.0, uso não comercial).",
                 )
             }
         }
