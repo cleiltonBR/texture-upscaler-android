@@ -3,6 +3,8 @@ package br.dev.cleilton.upscaler.engine
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 
 /**
@@ -39,6 +41,7 @@ object NcnnEngine {
     /** Preferências (mesmo arquivo do lote) e chave do modelo escolhido. */
     private const val PREFS = "upscaler_prefs"
     private const val KEY_MODEL = "selected_model_id"
+    private const val KEY_COMBINED = "combined_mode"
 
     /** Caminho do arquivo de marcador de estágio no cache do app. */
     fun crashMarkerPath(context: Context): String =
@@ -117,11 +120,30 @@ object NcnnEngine {
     /** Restaura o modelo escolhido (chamar no onCreate e no lote). */
     fun restoreSelectedModel(context: Context) {
         try {
-            val id = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_MODEL, null)
-            modelById(id)?.let { selectedModel = it }
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            modelById(prefs.getString(KEY_MODEL, null))?.let { selectedModel = it }
+            combinedMode = prefs.getBoolean(KEY_COMBINED, false)
         } catch (e: Exception) {
-            // Sem restaurar, fica o padrão (x4plus).
+            // Sem restaurar, fica o padrão (x4plus, sem combinado).
+        }
+    }
+
+    /**
+     * Modo Recomendado (combinado Remacri + UltraSharp, ver
+     * [RECOMMENDED_PAIR]). Persistido como o modelo: um lote retomado
+     * após a morte do processo usa o mesmo modo.
+     */
+    var combinedMode: Boolean = false
+        private set
+
+    /** Liga/desliga o modo Recomendado e persiste a escolha. */
+    fun setCombinedMode(context: Context, enabled: Boolean) {
+        combinedMode = enabled
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_COMBINED, enabled).apply()
+        } catch (e: Exception) {
+            // Sem persistir, a escolha vale só nesta sessão.
         }
     }
 
@@ -227,6 +249,105 @@ object NcnnEngine {
     /** Amplia um PNG em bytes e devolve o PNG ampliado (caminho L4, Fase 1). */
     fun upscalePng(pngBytes: ByteArray, totalRamBytes: Long): ByteArray? =
         nativeUpscalePng(pngBytes, totalRamBytes)
+
+    /**
+     * Modo Recomendado: amplia [input] com os dois modelos do par
+     * recomendado e mistura as saídas meio a meio. Só 4x (o 2x
+     * continua no modelo rápido). Retorna null se algum modelo
+     * falhar ao carregar ou inferir.
+     */
+    fun upscaleCombined(
+        context: Context,
+        input: Bitmap,
+        totalRamBytes: Long,
+    ): UpscaleResult? {
+        var totalMs = 0L
+        var peakMb = 0L
+        val outputs = ArrayList<Bitmap>(RECOMMENDED_PAIR.size)
+        for (model in RECOMMENDED_PAIR) {
+            if (!loadModel(context, model)) return null
+            val r = upscale(input, totalRamBytes, 4) ?: return null
+            totalMs += r.timeMs
+            if (r.peakMemoryMb > peakMb) peakMb = r.peakMemoryMb
+            outputs.add(r.bitmap)
+        }
+        val blended = blendBitmaps(outputs[0], outputs[1])
+        outputs.forEach { it.recycle() }
+        lastError = ""
+        return UpscaleResult(
+            bitmap = blended,
+            timeMs = totalMs,
+            peakMemoryMb = peakMb,
+            tileSize = lastTileSize,
+            usedVulkan = lastUsedVulkan,
+            scale = 4,
+            modelLabel = "$RECOMMENDED_LABEL (Remacri + UltraSharp)",
+        )
+    }
+
+    /**
+     * Modo Recomendado para o lote: amplia o PNG com os dois modelos
+     * do par recomendado e mistura as saídas meio a meio, devolvendo
+     * o PNG final. Os modelos são recarregados a cada chamada (o
+     * motor nativo guarda um modelo por vez): o custo extra é o
+     * carregamento, pequeno perto da inferência.
+     */
+    fun upscalePngCombined(
+        context: Context,
+        pngBytes: ByteArray,
+        totalRamBytes: Long,
+    ): ByteArray? {
+        val outputs = ArrayList<Bitmap>(RECOMMENDED_PAIR.size)
+        for (model in RECOMMENDED_PAIR) {
+            if (!loadModel(context, model)) return null
+            val outPng = upscalePng(pngBytes, totalRamBytes) ?: run {
+                lastError = nativeGetLastError()
+                return null
+            }
+            val bmp = BitmapFactory.decodeByteArray(outPng, 0, outPng.size)
+                ?: run {
+                    lastError = "não foi possível decodificar a saída de ${model.label}"
+                    return null
+                }
+            outputs.add(bmp)
+        }
+        val blended = blendBitmaps(outputs[0], outputs[1])
+        outputs.forEach { it.recycle() }
+        val stream = ByteArrayOutputStream()
+        val ok = blended.compress(Bitmap.CompressFormat.PNG, 100, stream)
+        blended.recycle()
+        if (!ok) {
+            lastError = "não foi possível codificar o PNG combinado"
+            return null
+        }
+        lastError = ""
+        return stream.toByteArray()
+    }
+
+    /** Mistura duas imagens do mesmo tamanho meio a meio, pixel a pixel. */
+    private fun blendBitmaps(a: Bitmap, b: Bitmap): Bitmap {
+        require(a.width == b.width && a.height == b.height) {
+            "Saídas dos modelos com tamanhos diferentes"
+        }
+        val w = a.width
+        val h = a.height
+        val pa = IntArray(w * h)
+        val pb = IntArray(w * h)
+        a.getPixels(pa, 0, w, 0, 0, w, h)
+        b.getPixels(pb, 0, w, 0, 0, w, h)
+        for (i in pa.indices) {
+            val ca = pa[i]
+            val cb = pb[i]
+            val alpha = (((ca ushr 24) and 0xFF) + ((cb ushr 24) and 0xFF)) / 2
+            val red = (((ca ushr 16) and 0xFF) + ((cb ushr 16) and 0xFF)) / 2
+            val green = (((ca ushr 8) and 0xFF) + ((cb ushr 8) and 0xFF)) / 2
+            val blue = ((ca and 0xFF) + (cb and 0xFF)) / 2
+            pa[i] = (alpha shl 24) or (red shl 16) or (green shl 8) or blue
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pa, 0, w, 0, 0, w, h)
+        return out
+    }
 
     fun isVulkanAvailable(): Boolean = nativeIsVulkanAvailable()
 

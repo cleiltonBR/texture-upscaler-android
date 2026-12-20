@@ -28,6 +28,8 @@ import br.dev.cleilton.upscaler.batch.BatchManager
 import br.dev.cleilton.upscaler.batch.BatchState
 import br.dev.cleilton.upscaler.domain.BatchStatus
 import br.dev.cleilton.upscaler.domain.UpscaleOutcome
+import br.dev.cleilton.upscaler.engine.RECOMMENDED_DESCRIPTION
+import br.dev.cleilton.upscaler.engine.RECOMMENDED_LABEL
 import br.dev.cleilton.upscaler.engine.UPSCALE_MODELS
 import br.dev.cleilton.upscaler.engine.UpscaleModel
 
@@ -55,6 +57,8 @@ fun MainScreen(
     onEngineChange: (Boolean) -> Unit,
     model: UpscaleModel,
     onModelChange: (UpscaleModel) -> Unit,
+    combinedMode: Boolean,
+    onCombinedModeChange: (Boolean) -> Unit,
     onUpscaleClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -153,8 +157,22 @@ fun MainScreen(
                     Text("Modelo:")
                     Spacer(Modifier.width(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Recomendado: dois modelos combinados (Remacri +
+                        // UltraSharp, mistura meio a meio), como o
+                        // Cupscale faz para texturas de jogo.
+                        if (combinedMode) {
+                            Button(
+                                onClick = { onCombinedModeChange(true) },
+                                enabled = !busy && !batchState.running,
+                            ) { Text(RECOMMENDED_LABEL) }
+                        } else {
+                            OutlinedButton(
+                                onClick = { onCombinedModeChange(true) },
+                                enabled = !busy && !batchState.running,
+                            ) { Text(RECOMMENDED_LABEL) }
+                        }
                         for (m in UPSCALE_MODELS) {
-                            if (model.id == m.id) {
+                            if (!combinedMode && model.id == m.id) {
                                 Button(
                                     onClick = { onModelChange(m) },
                                     enabled = !busy && !batchState.running,
@@ -168,7 +186,14 @@ fun MainScreen(
                         }
                     }
                 }
-                Text(model.description)
+                Text(if (combinedMode) RECOMMENDED_DESCRIPTION else model.description)
+                Text(
+                    "Guia rápido: Recomendado = nitidez sem distorcer " +
+                        "(dois modelos combinados, dobro do tempo). " +
+                        "UltraSharp = mais nítido, pode criar halo. " +
+                        "Remacri = mais natural. x4plus = equilíbrio. " +
+                        "x4v3 = rápido.",
+                )
                 Text("2x usa sempre o modelo rápido (general-x4v3).")
                 Text(
                     "Créditos: Real-ESRGAN (BSD-3-Clause); UltraSharp e " +

@@ -106,3 +106,27 @@ fun modelById(id: String?): UpscaleModel? =
  */
 fun modelForScale(scale: Int, selected: UpscaleModel): UpscaleModel =
     if (scale == 2) FAST_MODEL else selected
+
+/**
+ * Modo Recomendado (combinado): roda o Remacri e o UltraSharp na
+ * mesma textura e mistura as duas saídas meio a meio. O UltraSharp
+ * sozinho é o mais nítido, mas pode criar halo (distorção de borda);
+ * o Remacri sozinho é o mais natural. A mistura fica com a maior
+ * parte da nitidez e metade do halo: resolução e nitidez sem
+ * distorcer, no estilo das combinações do Cupscale. Custa o dobro
+ * do tempo (duas inferências) e vale para o 4x; o 2x continua no
+ * modelo rápido.
+ */
+val RECOMMENDED_PAIR: List<UpscaleModel> = listOf(
+    UPSCALE_MODELS.first { it.id == "remacri" },
+    UPSCALE_MODELS.first { it.id == "ultrasharp" },
+)
+
+/** Rótulo do modo Recomendado na tela e nos relatórios. */
+const val RECOMMENDED_LABEL = "Recomendado"
+
+/** Descrição do modo Recomendado mostrada na tela. */
+const val RECOMMENDED_DESCRIPTION =
+    "Recomendado: combina Remacri + UltraSharp (mistura meio a meio). " +
+        "Nitidez sem distorcer, com metade do halo do UltraSharp sozinho. " +
+        "Leva o dobro do tempo (roda os dois modelos)."

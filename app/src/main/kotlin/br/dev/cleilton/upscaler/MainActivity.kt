@@ -48,6 +48,8 @@ class MainActivity : ComponentActivity() {
     private var useVulkan by mutableStateOf(true)
     /** Modelo escolhido na tela (padrão: x4plus; 2x usa sempre o rápido). */
     private var selectedModel by mutableStateOf<UpscaleModel>(DEFAULT_MODEL)
+    /** Modo Recomendado (combinado Remacri + UltraSharp no 4x). */
+    private var combinedMode by mutableStateOf(false)
     /** true quando o app está isento da otimização de bateria. */
     private var batteryExempt by mutableStateOf(false)
 
@@ -103,6 +105,7 @@ class MainActivity : ComponentActivity() {
         // Restaura o modelo escolhido (persistido) e as pastas lembradas.
         NcnnEngine.restoreSelectedModel(this)
         selectedModel = NcnnEngine.selectedModel
+        combinedMode = NcnnEngine.combinedMode
         BatchManager.restore(this)
 
         // Lote interrompido pelo sistema (processo morto, serviço não
@@ -150,6 +153,15 @@ class MainActivity : ComponentActivity() {
                 onModelChange = { newModel ->
                     selectedModel = newModel
                     NcnnEngine.selectModel(this, newModel)
+                    // Escolher um modelo sai do modo Recomendado.
+                    combinedMode = false
+                    NcnnEngine.setCombinedMode(this, false)
+                    outcome = null
+                },
+                combinedMode = combinedMode,
+                onCombinedModeChange = { enabled ->
+                    combinedMode = enabled
+                    NcnnEngine.setCombinedMode(this, enabled)
                     outcome = null
                 },
                 onUpscaleClick = { runUpscale() },
@@ -225,6 +237,45 @@ class MainActivity : ComponentActivity() {
         }
         busy = true
         status = "Carregando modelo…"
+        // Modo Recomendado (4x): combina Remacri + UltraSharp, mistura
+        // meio a meio — nitidez sem distorcer, no dobro do tempo.
+        if (combinedMode && scale == 4) {
+            lifecycleScope.launch(Dispatchers.Default) {
+                withContext(Dispatchers.Main) {
+                    status = "Ampliando ${input.width}×${input.height} → " +
+                        "${input.width * 4}×${input.height * 4} (4x, " +
+                        "${if (useVulkan) "Vulkan" else "CPU"}, " +
+                        "Recomendado: Remacri + UltraSharp)…"
+                }
+                val result = NcnnEngine.upscaleCombined(
+                    this@MainActivity, input,
+                    NcnnEngine.totalRamBytes(this@MainActivity),
+                )
+                withContext(Dispatchers.Main) {
+                    if (result == null) {
+                        status = "Falha no upscale (4x, Recomendado): " +
+                            NcnnEngine.lastError.ifBlank {
+                                "sem detalhe (ver logcat: tag UpscalerEngine)"
+                            }
+                    } else {
+                        outcome = UpscaleOutcome(
+                            original = input,
+                            upscaled = result.bitmap,
+                            timeMs = result.timeMs,
+                            peakMemoryMb = result.peakMemoryMb,
+                            tileSize = result.tileSize,
+                            usedVulkan = result.usedVulkan,
+                            scale = result.scale,
+                            modelLabel = result.modelLabel,
+                        )
+                        status = "Concluído 4x (${if (result.usedVulkan) "Vulkan" else "CPU"}, " +
+                            "${result.modelLabel})."
+                    }
+                    busy = false
+                }
+            }
+            return
+        }
         // 2x usa sempre o modelo rápido (general-x4v3); 4x usa o
         // modelo escolhido na tela — ver modelForScale.
         val effectiveModel = modelForScale(scale, selectedModel)

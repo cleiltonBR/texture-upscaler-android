@@ -9,6 +9,8 @@ import androidx.documentfile.provider.DocumentFile
 import br.dev.cleilton.upscaler.domain.BatchItem
 import br.dev.cleilton.upscaler.domain.BatchStatus
 import br.dev.cleilton.upscaler.engine.NcnnEngine
+import br.dev.cleilton.upscaler.engine.RECOMMENDED_LABEL
+import br.dev.cleilton.upscaler.engine.RECOMMENDED_PAIR
 import br.dev.cleilton.upscaler.engine.modelForScale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -315,6 +317,12 @@ object BatchManager {
         // a retomada automática após a morte do processo usar o mesmo).
         NcnnEngine.restoreSelectedModel(context)
         val effectiveModel = modelForScale(scale, NcnnEngine.selectedModel)
+        // Modo Recomendado (4x): dois modelos combinados (Remacri +
+        // UltraSharp, mistura meio a meio). No 2x continua o rápido.
+        val combined = NcnnEngine.combinedMode && scale == 4
+        val modelLabel =
+            if (combined) "$RECOMMENDED_LABEL (Remacri + UltraSharp)"
+            else effectiveModel.label
         val startMs = System.currentTimeMillis()
         _state.update {
             it.copy(
@@ -324,7 +332,7 @@ object BatchManager {
                 startedAtMs = startMs,
                 elapsedMs = 0,
                 currentIndex = -1,
-                statusMessage = "Carregando modelo ${effectiveModel.label}…",
+                statusMessage = "Carregando modelo $modelLabel…",
             )
         }
         // Relógio do lote: atualiza o tempo decorrido a cada segundo.
@@ -337,12 +345,16 @@ object BatchManager {
                 }
             }
         }
-        if (!NcnnEngine.loadModel(context, effectiveModel)) {
+        // No modo combinado os modelos são recarregados por item (o
+        // motor guarda um por vez); aqui só confere que o primeiro
+        // do par carrega, para falhar cedo se faltar arquivo.
+        val firstModel = if (combined) RECOMMENDED_PAIR[0] else effectiveModel
+        if (!NcnnEngine.loadModel(context, firstModel)) {
             ticker.cancel()
             _state.update {
                 it.copy(
                     running = false,
-                    statusMessage = "Falha ao carregar modelo ${effectiveModel.label}: " +
+                    statusMessage = "Falha ao carregar modelo $modelLabel: " +
                         NcnnEngine.lastError.ifBlank { "sem detalhe" },
                 )
             }
@@ -396,10 +408,13 @@ object BatchManager {
                     val bytes = context.contentResolver.openInputStream(item.inputUri)
                         ?.use { it.readBytes() }
                         ?: throw IllegalStateException("não foi possível ler o arquivo")
-                    val out4x = NcnnEngine.upscalePng(bytes, totalRam)
-                        ?: throw IllegalStateException(
-                            NcnnEngine.lastError.ifBlank { "falha no upscale" },
-                        )
+                    val out4x = if (combined) {
+                        NcnnEngine.upscalePngCombined(context, bytes, totalRam)
+                    } else {
+                        NcnnEngine.upscalePng(bytes, totalRam)
+                    } ?: throw IllegalStateException(
+                        NcnnEngine.lastError.ifBlank { "falha no upscale" },
+                    )
                     // 2x é a saída 4x do modelo rápido reduzida pela
                     // metade com filtro (bilinear) — o modelo efetivo
                     // já é o general-x4v3 quando scale == 2.
@@ -446,7 +461,7 @@ object BatchManager {
                 append(if (cancelled) "Lote cancelado. " else "Lote concluído. ")
                 append("$done concluídas, $skipped puladas, $failed falhas")
                 append(" em ${formatDuration(totalMs)}.")
-                append(" Modelo: ${effectiveModel.label}.")
+                append(" Modelo: $modelLabel.")
                 if (failed > 0) {
                     append("\nFalhas:")
                     s.items.filter { it.status == BatchStatus.FALHOU }.forEach {
