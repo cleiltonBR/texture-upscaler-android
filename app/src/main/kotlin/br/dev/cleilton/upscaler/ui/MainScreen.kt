@@ -89,6 +89,14 @@ fun MainScreen(
     combinedMode: Boolean,
     onCombinedModeChange: (Boolean) -> Unit,
     onUpscaleClick: () -> Unit,
+    singleName: String?,
+    singleOriginal: Bitmap?,
+    singleOutcome: UpscaleOutcome?,
+    singleStatus: String,
+    onPickSingle: () -> Unit,
+    onRunSingle: () -> Unit,
+    onSaveSingle: () -> Unit,
+    onUpscaleSingleItem: (BatchItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val pending = batchState.items.count { it.status == BatchStatus.PENDENTE }
@@ -235,6 +243,58 @@ fun MainScreen(
                         "(WTFPL); Nomos8kSC e HFA2k de Phhofm (CC-BY-4.0); " +
                         "UltraSharp e Remacri (CC-BY-NC-SA-4.0, uso não comercial).",
                 )
+            }
+        }
+        // Ampliar uma textura só: escolher um arquivo (PNG ou DDS),
+        // ampliar com o modelo/ampliação escolhidos acima, comparar
+        // antes/depois e salvar — para decidir se compensa o lote.
+        item {
+            Text("Ampliar uma textura")
+            Button(
+                onClick = onPickSingle,
+                enabled = !busy && !batchState.running,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Escolher uma textura (PNG ou DDS)") }
+            Text(singleStatus)
+            val singleBmp = singleOriginal
+            val singleUp = singleOutcome?.upscaled
+            if (singleBmp != null) {
+                Text(
+                    "${singleName ?: "textura"} — " +
+                        "${singleBmp.width}×${singleBmp.height}",
+                )
+                Button(
+                    onClick = onRunSingle,
+                    enabled = !busy && !batchState.running,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (busy) "Ampliando…"
+                        else "Ampliar esta textura (${scale}x)",
+                    )
+                }
+                singleOutcome?.let {
+                    Text(
+                        "Modelo: ${it.modelLabel} — ${it.timeMs} ms — " +
+                            "saída ${it.upscaled.width}×${it.upscaled.height}",
+                    )
+                }
+                if (singleUp != null) {
+                    Text("Arraste a linha para comparar antes e depois.")
+                    BeforeAfterSlider(before = singleBmp, after = singleUp)
+                    OutlinedButton(
+                        onClick = onSaveSingle,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Salvar resultado em PNG") }
+                } else {
+                    Image(
+                        bitmap = singleBmp.asImageBitmap(),
+                        contentDescription = singleName ?: "Textura escolhida",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
         // Pastas (SAF).
@@ -405,7 +465,14 @@ fun MainScreen(
 
     // Visualizador de textura (PNG e DDS) em tela cheia.
     previewItem?.let { item ->
-        TexturePreviewDialog(item = item, onClose = { previewItem = null })
+        TexturePreviewDialog(
+            item = item,
+            onClose = { previewItem = null },
+            onUpscaleSingle = {
+                previewItem = null
+                onUpscaleSingleItem(item)
+            },
+        )
     }
 }
 
@@ -433,7 +500,11 @@ private fun TextureThumbnail(item: BatchItem) {
 
 /** Textura em tela cheia: imagem grande, nome, dimensões e formato. */
 @Composable
-private fun TexturePreviewDialog(item: BatchItem, onClose: () -> Unit) {
+private fun TexturePreviewDialog(
+    item: BatchItem,
+    onClose: () -> Unit,
+    onUpscaleSingle: () -> Unit,
+) {
     val context = LocalContext.current
     val image by produceState<Bitmap?>(initialValue = null, item.inputUri) {
         value = withContext(Dispatchers.IO) {
@@ -494,9 +565,14 @@ private fun TexturePreviewDialog(item: BatchItem, onClose: () -> Unit) {
                     )
                     else -> Text("Carregando imagem…")
                 }
-                Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
-                    Text("Fechar")
-                }
+                Button(
+                    onClick = onUpscaleSingle,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Ampliar só esta textura") }
+                OutlinedButton(
+                    onClick = onClose,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Fechar") }
             }
         }
     }

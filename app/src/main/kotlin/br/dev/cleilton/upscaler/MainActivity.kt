@@ -21,7 +21,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import br.dev.cleilton.upscaler.batch.BatchManager
 import br.dev.cleilton.upscaler.batch.BatchService
+import br.dev.cleilton.upscaler.domain.BatchItem
 import br.dev.cleilton.upscaler.domain.UpscaleOutcome
+import br.dev.cleilton.upscaler.engine.DdsDecoder
 import br.dev.cleilton.upscaler.engine.DEFAULT_MODEL
 import br.dev.cleilton.upscaler.engine.NcnnEngine
 import br.dev.cleilton.upscaler.engine.UpscaleModel
@@ -53,6 +55,16 @@ class MainActivity : ComponentActivity() {
     /** true quando o app está isento da otimização de bateria. */
     private var batteryExempt by mutableStateOf(false)
 
+    // Ampliar uma textura só: testar o resultado numa textura antes
+    // de comprometer o lote inteiro.
+    private var singleName by mutableStateOf<String?>(null)
+    private var singleOriginal by mutableStateOf<Bitmap?>(null)
+    private var singleOutcome by mutableStateOf<UpscaleOutcome?>(null)
+    private var singleStatus by mutableStateOf(
+        "Escolha uma textura (PNG ou DDS) para ampliar só ela e ver " +
+            "se o resultado compensa antes do lote inteiro.",
+    )
+
     private val pickInputFolder =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) BatchManager.setInputUri(this, uri)
@@ -66,6 +78,34 @@ class MainActivity : ComponentActivity() {
             // A notificação do serviço em primeiro plano funciona mesmo
             // sem a permissão; o lote começa de qualquer forma.
             startBatchService()
+        }
+    private val pickSingleTexture =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) loadSingleTexture(uri, null)
+        }
+    private val saveSingleResult =
+        registerForActivityResult(
+            ActivityResultContracts.CreateDocument("image/png"),
+        ) { uri ->
+            val bitmap = singleOutcome?.upscaled
+            if (uri != null && bitmap != null) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val ok = try {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        } ?: false
+                    } catch (e: Exception) {
+                        false
+                    }
+                    withContext(Dispatchers.Main) {
+                        singleStatus = if (ok) {
+                            "Resultado salvo em PNG."
+                        } else {
+                            "Não consegui salvar o resultado."
+                        }
+                    }
+                }
+            }
         }
     private val batteryExemptionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -165,6 +205,24 @@ class MainActivity : ComponentActivity() {
                     outcome = null
                 },
                 onUpscaleClick = { runUpscale() },
+                singleName = singleName,
+                singleOriginal = singleOriginal,
+                singleOutcome = singleOutcome,
+                singleStatus = singleStatus,
+                onPickSingle = {
+                    pickSingleTexture.launch(
+                        arrayOf("image/*", "application/octet-stream"),
+                    )
+                },
+                onRunSingle = { runSingleUpscale() },
+                onSaveSingle = {
+                    val base = (singleName ?: "textura")
+                        .substringBeforeLast('.')
+                    saveSingleResult.launch(base + "_ampliada.png")
+                },
+                onUpscaleSingleItem = { item ->
+                    loadSingleTexture(item.inputUri, item.name)
+                },
             )
         }
     }
@@ -235,17 +293,84 @@ class MainActivity : ComponentActivity() {
             status = "Erro: referencia_512.png não encontrada em assets."
             return
         }
+        runUpscaleOn(
+            input,
+            setStatus = { status = it },
+            setOutcome = { outcome = it },
+        )
+    }
+
+    /** Carrega uma textura avulsa (PNG ou DDS) para ampliar só ela. */
+    private fun loadSingleTexture(uri: Uri, knownName: String?) {
+        singleStatus = "Carregando textura…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            val name = knownName ?: queryDisplayName(uri) ?: "textura"
+            val bitmap = try {
+                val bytes = contentResolver.openInputStream(uri)
+                    ?.use { it.readBytes() }
+                when {
+                    bytes == null -> null
+                    DdsDecoder.isDds(bytes) ->
+                        DdsDecoder.decode(bytes)?.bitmap
+                    else -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+            } catch (e: Exception) {
+                null
+            }
+            withContext(Dispatchers.Main) {
+                if (bitmap == null) {
+                    singleStatus = "Não consegui abrir $name. " +
+                        "Formatos aceitos: PNG, JPG e DDS (BC7 ainda não)."
+                } else {
+                    singleName = name
+                    singleOriginal = bitmap
+                    singleOutcome = null
+                    singleStatus = "$name — ${bitmap.width}×${bitmap.height}. " +
+                        "Toque em Ampliar esta textura."
+                }
+            }
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = try {
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(
+                android.provider.OpenableColumns.DISPLAY_NAME,
+            )
+            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun runSingleUpscale() {
+        val input = singleOriginal ?: run {
+            singleStatus = "Escolha uma textura primeiro."
+            return
+        }
+        runUpscaleOn(
+            input,
+            setStatus = { singleStatus = it },
+            setOutcome = { singleOutcome = it },
+        )
+    }
+
+    private fun runUpscaleOn(
+        input: Bitmap,
+        setStatus: (String) -> Unit,
+        setOutcome: (UpscaleOutcome?) -> Unit,
+    ) {
         busy = true
-        status = "Carregando modelo…"
+        setStatus("Carregando modelo…")
         // Modo Recomendado (4x): combina Remacri + UltraSharp, mistura
         // meio a meio — nitidez sem distorcer, no dobro do tempo.
         if (combinedMode && scale == 4) {
             lifecycleScope.launch(Dispatchers.Default) {
                 withContext(Dispatchers.Main) {
-                    status = "Ampliando ${input.width}×${input.height} → " +
+                    setStatus("Ampliando ${input.width}×${input.height} → " +
                         "${input.width * 4}×${input.height * 4} (4x, " +
                         "${if (useVulkan) "Vulkan" else "CPU"}, " +
-                        "Recomendado: Remacri + UltraSharp)…"
+                        "Recomendado: Remacri + UltraSharp)…")
                 }
                 val result = NcnnEngine.upscaleCombined(
                     this@MainActivity, input,
@@ -253,12 +378,12 @@ class MainActivity : ComponentActivity() {
                 )
                 withContext(Dispatchers.Main) {
                     if (result == null) {
-                        status = "Falha no upscale (4x, Recomendado): " +
+                        setStatus("Falha no upscale (4x, Recomendado): " +
                             NcnnEngine.lastError.ifBlank {
                                 "sem detalhe (ver logcat: tag UpscalerEngine)"
-                            }
+                            })
                     } else {
-                        outcome = UpscaleOutcome(
+                        setOutcome(UpscaleOutcome(
                             original = input,
                             upscaled = result.bitmap,
                             timeMs = result.timeMs,
@@ -267,9 +392,9 @@ class MainActivity : ComponentActivity() {
                             usedVulkan = result.usedVulkan,
                             scale = result.scale,
                             modelLabel = result.modelLabel,
-                        )
-                        status = "Concluído 4x (${if (result.usedVulkan) "Vulkan" else "CPU"}, " +
-                            "${result.modelLabel})."
+                        ))
+                        setStatus("Concluído 4x (${if (result.usedVulkan) "Vulkan" else "CPU"}, " +
+                            "${result.modelLabel}).")
                     }
                     busy = false
                 }
@@ -283,30 +408,30 @@ class MainActivity : ComponentActivity() {
             val loaded = NcnnEngine.loadModel(this@MainActivity, effectiveModel)
             if (!loaded) {
                 withContext(Dispatchers.Main) {
-                    status = "Falha ao carregar modelo ${effectiveModel.label}: " +
+                    setStatus("Falha ao carregar modelo ${effectiveModel.label}: " +
                         NcnnEngine.lastError.ifBlank {
                             "sem detalhe (ver logcat: tag UpscalerEngine)"
-                        }
+                        })
                     busy = false
                 }
                 return@launch
             }
             withContext(Dispatchers.Main) {
-                status = "Ampliando ${input.width}×${input.height} → " +
+                setStatus("Ampliando ${input.width}×${input.height} → " +
                     "${input.width * scale}×${input.height * scale} (${scale}x, " +
-                    "${if (useVulkan) "Vulkan" else "CPU"}, ${effectiveModel.label})…"
+                    "${if (useVulkan) "Vulkan" else "CPU"}, ${effectiveModel.label})…")
             }
             val result = NcnnEngine.upscale(
                 input, NcnnEngine.totalRamBytes(this@MainActivity), scale,
             )
             withContext(Dispatchers.Main) {
                 if (result == null) {
-                    status = "Falha no upscale (${scale}x, ${effectiveModel.label}): " +
+                    setStatus("Falha no upscale (${scale}x, ${effectiveModel.label}): " +
                         NcnnEngine.lastError.ifBlank {
                             "sem detalhe (ver logcat: tag UpscalerEngine)"
-                        }
+                        })
                 } else {
-                    outcome = UpscaleOutcome(
+                    setOutcome(UpscaleOutcome(
                         original = input,
                         upscaled = result.bitmap,
                         timeMs = result.timeMs,
@@ -315,13 +440,13 @@ class MainActivity : ComponentActivity() {
                         usedVulkan = result.usedVulkan,
                         scale = result.scale,
                         modelLabel = result.modelLabel,
-                    )
-                    status = when {
+                    ))
+                    setStatus(when {
                         result.usedVulkan -> "Concluído ${scale}x (Vulkan, ${result.modelLabel})."
                         NcnnEngine.lastCpuFallback ->
                             "Concluído ${scale}x via CPU — fallback após falha Vulkan (${result.modelLabel})."
                         else -> "Concluído ${scale}x (CPU, ${result.modelLabel})."
-                    }
+                    })
                 }
                 busy = false
             }
