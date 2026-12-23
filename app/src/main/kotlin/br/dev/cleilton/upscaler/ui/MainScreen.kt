@@ -55,6 +55,8 @@ import br.dev.cleilton.upscaler.domain.BatchItem
 import br.dev.cleilton.upscaler.domain.BatchStatus
 import br.dev.cleilton.upscaler.domain.UpscaleOutcome
 import br.dev.cleilton.upscaler.engine.DdsDecoder
+import br.dev.cleilton.upscaler.engine.OutputFormat
+import br.dev.cleilton.upscaler.engine.RECOMMENDED_PAIR
 import br.dev.cleilton.upscaler.engine.RECOMMENDED_DESCRIPTION
 import br.dev.cleilton.upscaler.engine.RECOMMENDED_LABEL
 import br.dev.cleilton.upscaler.engine.UPSCALE_MODELS
@@ -87,7 +89,13 @@ fun MainScreen(
     model: UpscaleModel,
     onModelChange: (UpscaleModel) -> Unit,
     combinedMode: Boolean,
-    onCombinedModeChange: (Boolean) -> Unit,
+    combinedPair: List<UpscaleModel>,
+    pairSelection: List<UpscaleModel>,
+    onRecommended: () -> Unit,
+    onCustomCombinedToggle: () -> Unit,
+    onPairModelToggle: (UpscaleModel) -> Unit,
+    outputFormat: OutputFormat,
+    onOutputFormatChange: (OutputFormat) -> Unit,
     onUpscaleClick: () -> Unit,
     singleName: String?,
     singleOriginal: Bitmap?,
@@ -198,36 +206,83 @@ fun MainScreen(
                     Text("Modelo:")
                     Spacer(Modifier.width(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // Recomendado: dois modelos combinados (Remacri +
-                        // UltraSharp, mistura meio a meio), como o
-                        // Cupscale faz para texturas de jogo.
-                        if (combinedMode) {
+                        // Recomendado: par pronto (Remacri + UltraSharp,
+                        // mistura meio a meio), como o Cupscale faz.
+                        val isRecommended = combinedMode &&
+                            combinedPair.map { it.id } ==
+                            RECOMMENDED_PAIR.map { it.id }
+                        if (isRecommended) {
                             Button(
-                                onClick = { onCombinedModeChange(true) },
+                                onClick = onRecommended,
                                 enabled = !busy && !batchState.running,
                             ) { Text(RECOMMENDED_LABEL) }
                         } else {
                             OutlinedButton(
-                                onClick = { onCombinedModeChange(true) },
+                                onClick = onRecommended,
                                 enabled = !busy && !batchState.running,
                             ) { Text(RECOMMENDED_LABEL) }
                         }
+                        // Combinar dois modelos à escolha do usuário.
+                        if (combinedMode && !isRecommended) {
+                            Button(
+                                onClick = onCustomCombinedToggle,
+                                enabled = !busy && !batchState.running,
+                            ) { Text("Combinar dois modelos") }
+                        } else {
+                            OutlinedButton(
+                                onClick = onCustomCombinedToggle,
+                                enabled = !busy && !batchState.running,
+                            ) { Text("Combinar dois modelos") }
+                        }
                         for (m in UPSCALE_MODELS) {
-                            if (!combinedMode && model.id == m.id) {
+                            val selected = if (combinedMode) {
+                                m in pairSelection
+                            } else {
+                                model.id == m.id
+                            }
+                            if (selected) {
                                 Button(
-                                    onClick = { onModelChange(m) },
+                                    onClick = {
+                                        if (combinedMode) {
+                                            onPairModelToggle(m)
+                                        } else {
+                                            onModelChange(m)
+                                        }
+                                    },
                                     enabled = !busy && !batchState.running,
                                 ) { Text(m.label) }
                             } else {
                                 OutlinedButton(
-                                    onClick = { onModelChange(m) },
+                                    onClick = {
+                                        if (combinedMode) {
+                                            onPairModelToggle(m)
+                                        } else {
+                                            onModelChange(m)
+                                        }
+                                    },
                                     enabled = !busy && !batchState.running,
                                 ) { Text(m.label) }
                             }
                         }
                     }
                 }
-                Text(if (combinedMode) RECOMMENDED_DESCRIPTION else model.description)
+                Text(
+                    when {
+                        combinedMode && pairSelection.size < 2 ->
+                            "Combinar dois modelos: marque mais um modelo " +
+                                "para fechar o par (mistura meio a meio, " +
+                                "dobro do tempo)."
+                        combinedMode &&
+                            combinedPair.map { it.id } ==
+                            RECOMMENDED_PAIR.map { it.id } ->
+                            RECOMMENDED_DESCRIPTION
+                        combinedMode ->
+                            "Combinado: ${combinedPair[0].label} + " +
+                                "${combinedPair[1].label} (mistura meio a " +
+                                "meio, dobro do tempo)."
+                        else -> model.description
+                    },
+                )
                 Text(
                     "Guia rápido: Recomendado = nitidez sem distorcer " +
                         "(dois modelos combinados, dobro do tempo). " +
@@ -243,6 +298,35 @@ fun MainScreen(
                         "(WTFPL); Nomos8kSC e HFA2k de Phhofm (CC-BY-4.0); " +
                         "UltraSharp e Remacri (CC-BY-NC-SA-4.0, uso não comercial).",
                 )
+            }
+        }
+        // Formato do arquivo de saída (lote e textura única): PNG ou
+        // DDS, para a textura ampliada continuar em DDS no emulador.
+        item {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Formato de saída:")
+                    Spacer(Modifier.width(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (f in OutputFormat.entries) {
+                            if (outputFormat == f) {
+                                Button(
+                                    onClick = { onOutputFormatChange(f) },
+                                    enabled = !busy && !batchState.running,
+                                ) { Text(f.label) }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onOutputFormatChange(f) },
+                                    enabled = !busy && !batchState.running,
+                                ) { Text(f.label) }
+                            }
+                        }
+                    }
+                }
+                Text(outputFormat.description)
             }
         }
         // Ampliar uma textura só: escolher um arquivo (PNG ou DDS),
@@ -286,7 +370,7 @@ fun MainScreen(
                         onClick = onSaveSingle,
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Salvar resultado em PNG") }
+                    ) { Text("Salvar resultado em ${outputFormat.label}") }
                 } else {
                     Image(
                         bitmap = singleBmp.asImageBitmap(),
@@ -517,6 +601,20 @@ private fun TexturePreviewDialog(
         value = withContext(Dispatchers.IO) {
             val uri = BatchManager.outputFileUri(context, item) ?: return@withContext null
             try {
+                // Saída em DDS: decodifica pelo DdsDecoder.
+                val head = context.contentResolver.openInputStream(uri)
+                    ?.use { input ->
+                        val buf = ByteArray(4)
+                        val n = input.read(buf)
+                        if (n == 4) buf else null
+                    }
+                if (head != null && DdsDecoder.isDds(head)) {
+                    val bytes = context.contentResolver.openInputStream(uri)
+                        ?.use { it.readBytes() } ?: return@withContext null
+                    val decoded = DdsDecoder.decode(bytes)?.bitmap
+                        ?: return@withContext null
+                    return@withContext scaleDown(decoded, 1024)
+                }
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 context.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, bounds)

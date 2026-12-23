@@ -24,6 +24,9 @@ import br.dev.cleilton.upscaler.batch.BatchService
 import br.dev.cleilton.upscaler.domain.BatchItem
 import br.dev.cleilton.upscaler.domain.UpscaleOutcome
 import br.dev.cleilton.upscaler.engine.DdsDecoder
+import br.dev.cleilton.upscaler.engine.DdsEncoder
+import br.dev.cleilton.upscaler.engine.OutputFormat
+import br.dev.cleilton.upscaler.engine.RECOMMENDED_PAIR
 import br.dev.cleilton.upscaler.engine.DEFAULT_MODEL
 import br.dev.cleilton.upscaler.engine.NcnnEngine
 import br.dev.cleilton.upscaler.engine.UpscaleModel
@@ -50,8 +53,12 @@ class MainActivity : ComponentActivity() {
     private var useVulkan by mutableStateOf(true)
     /** Modelo escolhido na tela (padrão: x4plus; 2x usa sempre o rápido). */
     private var selectedModel by mutableStateOf<UpscaleModel>(DEFAULT_MODEL)
-    /** Modo Recomendado (combinado Remacri + UltraSharp no 4x). */
+    /** Modo combinado (dois modelos no 4x; Recomendado é o par pronto). */
     private var combinedMode by mutableStateOf(false)
+    /** Par combinado ativo (exatamente dois modelos). */
+    private var combinedPair by mutableStateOf<List<UpscaleModel>>(RECOMMENDED_PAIR)
+    /** Seleção em andamento do par personalizado (1 ou 2 modelos). */
+    private var pairSelection by mutableStateOf<List<UpscaleModel>>(RECOMMENDED_PAIR)
     /** true quando o app está isento da otimização de bateria. */
     private var batteryExempt by mutableStateOf(false)
 
@@ -83,30 +90,42 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) loadSingleTexture(uri, null)
         }
-    private val saveSingleResult =
+    private val saveSinglePng =
         registerForActivityResult(
             ActivityResultContracts.CreateDocument("image/png"),
-        ) { uri ->
-            val bitmap = singleOutcome?.upscaled
-            if (uri != null && bitmap != null) {
-                lifecycleScope.launch(Dispatchers.IO) {
-                    val ok = try {
-                        contentResolver.openOutputStream(uri)?.use { out ->
-                            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                        } ?: false
-                    } catch (e: Exception) {
-                        false
+        ) { uri -> saveSingleTo(uri) }
+    private val saveSingleDds =
+        registerForActivityResult(
+            ActivityResultContracts.CreateDocument("application/octet-stream"),
+        ) { uri -> saveSingleTo(uri) }
+
+    /** Salva o resultado da textura única no formato de saída escolhido. */
+    private fun saveSingleTo(uri: Uri?) {
+        val bitmap = singleOutcome?.upscaled ?: return
+        if (uri == null) return
+        val format = BatchManager.state.value.outputFormat
+        lifecycleScope.launch(Dispatchers.IO) {
+            val ok = try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    if (format.isDds) {
+                        out.write(DdsEncoder.encode(bitmap, format))
+                        true
+                    } else {
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
                     }
-                    withContext(Dispatchers.Main) {
-                        singleStatus = if (ok) {
-                            "Resultado salvo em PNG."
-                        } else {
-                            "Não consegui salvar o resultado."
-                        }
-                    }
+                } ?: false
+            } catch (e: Exception) {
+                false
+            }
+            withContext(Dispatchers.Main) {
+                singleStatus = if (ok) {
+                    "Resultado salvo em ${format.label}."
+                } else {
+                    "Não consegui salvar o resultado."
                 }
             }
         }
+    }
     private val batteryExemptionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             // O usuário respondeu no diálogo do sistema (ou o ignorou):
@@ -146,6 +165,8 @@ class MainActivity : ComponentActivity() {
         NcnnEngine.restoreSelectedModel(this)
         selectedModel = NcnnEngine.selectedModel
         combinedMode = NcnnEngine.combinedMode
+        combinedPair = NcnnEngine.combinedPair
+        pairSelection = NcnnEngine.combinedPair
         BatchManager.restore(this)
 
         // Lote interrompido pelo sistema (processo morto, serviço não
@@ -199,10 +220,43 @@ class MainActivity : ComponentActivity() {
                     outcome = null
                 },
                 combinedMode = combinedMode,
-                onCombinedModeChange = { enabled ->
-                    combinedMode = enabled
-                    NcnnEngine.setCombinedMode(this, enabled)
+                combinedPair = combinedPair,
+                pairSelection = pairSelection,
+                onRecommended = {
+                    combinedPair = RECOMMENDED_PAIR
+                    pairSelection = RECOMMENDED_PAIR
+                    NcnnEngine.setCombinedPair(this, RECOMMENDED_PAIR)
+                    combinedMode = true
+                    NcnnEngine.setCombinedMode(this, true)
                     outcome = null
+                },
+                onCustomCombinedToggle = {
+                    combinedMode = !combinedMode
+                    NcnnEngine.setCombinedMode(this, combinedMode)
+                    outcome = null
+                },
+                onPairModelToggle = { model ->
+                    pairSelection = when {
+                        model in pairSelection ->
+                            if (pairSelection.size > 1) {
+                                pairSelection - model
+                            } else {
+                                pairSelection
+                            }
+                        pairSelection.size < 2 -> pairSelection + model
+                        else -> listOf(pairSelection[1], model)
+                    }
+                    if (pairSelection.size == 2) {
+                        combinedPair = pairSelection
+                        NcnnEngine.setCombinedPair(this, pairSelection)
+                        combinedMode = true
+                        NcnnEngine.setCombinedMode(this, true)
+                    }
+                    outcome = null
+                },
+                outputFormat = batchState.outputFormat,
+                onOutputFormatChange = { format ->
+                    BatchManager.setOutputFormat(this, format)
                 },
                 onUpscaleClick = { runUpscale() },
                 singleName = singleName,
@@ -218,7 +272,13 @@ class MainActivity : ComponentActivity() {
                 onSaveSingle = {
                     val base = (singleName ?: "textura")
                         .substringBeforeLast('.')
-                    saveSingleResult.launch(base + "_ampliada.png")
+                    val format = batchState.outputFormat
+                    val name = base + "_ampliada." + format.extension
+                    if (format.isDds) {
+                        saveSingleDds.launch(name)
+                    } else {
+                        saveSinglePng.launch(name)
+                    }
                 },
                 onUpscaleSingleItem = { item ->
                     loadSingleTexture(item.inputUri, item.name)
@@ -370,15 +430,16 @@ class MainActivity : ComponentActivity() {
                     setStatus("Ampliando ${input.width}×${input.height} → " +
                         "${input.width * 4}×${input.height * 4} (4x, " +
                         "${if (useVulkan) "Vulkan" else "CPU"}, " +
-                        "Recomendado: Remacri + UltraSharp)…")
+                        "${NcnnEngine.combinedLabel(combinedPair)})…")
                 }
                 val result = NcnnEngine.upscaleCombined(
                     this@MainActivity, input,
                     NcnnEngine.totalRamBytes(this@MainActivity),
+                    combinedPair,
                 )
                 withContext(Dispatchers.Main) {
                     if (result == null) {
-                        setStatus("Falha no upscale (4x, Recomendado): " +
+                        setStatus("Falha no upscale (4x, combinado): " +
                             NcnnEngine.lastError.ifBlank {
                                 "sem detalhe (ver logcat: tag UpscalerEngine)"
                             })

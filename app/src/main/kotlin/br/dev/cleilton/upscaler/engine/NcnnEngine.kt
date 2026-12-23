@@ -42,6 +42,7 @@ object NcnnEngine {
     private const val PREFS = "upscaler_prefs"
     private const val KEY_MODEL = "selected_model_id"
     private const val KEY_COMBINED = "combined_mode"
+    private const val KEY_COMBINED_PAIR = "combined_pair_ids"
 
     /** Caminho do arquivo de marcador de estágio no cache do app. */
     fun crashMarkerPath(context: Context): String =
@@ -123,6 +124,9 @@ object NcnnEngine {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             modelById(prefs.getString(KEY_MODEL, null))?.let { selectedModel = it }
             combinedMode = prefs.getBoolean(KEY_COMBINED, false)
+            val pairIds = prefs.getString(KEY_COMBINED_PAIR, null)
+                ?.split(",")?.mapNotNull { modelById(it.trim()) }
+            if (pairIds != null && pairIds.size == 2) combinedPair = pairIds
         } catch (e: Exception) {
             // Sem restaurar, fica o padrão (x4plus, sem combinado).
         }
@@ -136,7 +140,7 @@ object NcnnEngine {
     var combinedMode: Boolean = false
         private set
 
-    /** Liga/desliga o modo Recomendado e persiste a escolha. */
+    /** Liga/desliga o modo combinado e persiste a escolha. */
     fun setCombinedMode(context: Context, enabled: Boolean) {
         combinedMode = enabled
         try {
@@ -146,6 +150,35 @@ object NcnnEngine {
             // Sem persistir, a escolha vale só nesta sessão.
         }
     }
+
+    /**
+     * Os dois modelos do modo combinado, escolhidos pelo usuário na
+     * tela (o Recomendado é o par pronto Remacri + UltraSharp).
+     * Persistido como o modelo: lote retomado usa o mesmo par.
+     */
+    var combinedPair: List<UpscaleModel> = RECOMMENDED_PAIR
+        private set
+
+    /** Define o par combinado (exatamente dois modelos) e persiste. */
+    fun setCombinedPair(context: Context, pair: List<UpscaleModel>) {
+        require(pair.size == 2) { "O modo combinado usa dois modelos" }
+        combinedPair = pair
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_COMBINED_PAIR, pair.joinToString(",") { it.id })
+                .apply()
+        } catch (e: Exception) {
+            // Sem persistir, a escolha vale só nesta sessão.
+        }
+    }
+
+    /** Rótulo do par combinado para tela e relatórios. */
+    fun combinedLabel(pair: List<UpscaleModel> = combinedPair): String =
+        if (pair.map { it.id } == RECOMMENDED_PAIR.map { it.id }) {
+            "$RECOMMENDED_LABEL (Remacri + UltraSharp)"
+        } else {
+            "Combinado (${pair[0].label} + ${pair[1].label})"
+        }
 
     /** Escolhe o motor para o próximo upscale e registra no nativo. */
     fun setEngine(useVulkan: Boolean) {
@@ -251,8 +284,8 @@ object NcnnEngine {
         nativeUpscalePng(pngBytes, totalRamBytes)
 
     /**
-     * Modo Recomendado: amplia [input] com os dois modelos do par
-     * recomendado e mistura as saídas meio a meio. Só 4x (o 2x
+     * Modo combinado: amplia [input] com os dois modelos do par
+     * escolhido e mistura as saídas meio a meio. Só 4x (o 2x
      * continua no modelo rápido). Retorna null se algum modelo
      * falhar ao carregar ou inferir.
      */
@@ -260,11 +293,12 @@ object NcnnEngine {
         context: Context,
         input: Bitmap,
         totalRamBytes: Long,
+        pair: List<UpscaleModel> = combinedPair,
     ): UpscaleResult? {
         var totalMs = 0L
         var peakMb = 0L
-        val outputs = ArrayList<Bitmap>(RECOMMENDED_PAIR.size)
-        for (model in RECOMMENDED_PAIR) {
+        val outputs = ArrayList<Bitmap>(pair.size)
+        for (model in pair) {
             if (!loadModel(context, model)) return null
             val r = upscale(input, totalRamBytes, 4) ?: return null
             totalMs += r.timeMs
@@ -281,13 +315,13 @@ object NcnnEngine {
             tileSize = lastTileSize,
             usedVulkan = lastUsedVulkan,
             scale = 4,
-            modelLabel = "$RECOMMENDED_LABEL (Remacri + UltraSharp)",
+            modelLabel = combinedLabel(pair),
         )
     }
 
     /**
-     * Modo Recomendado para o lote: amplia o PNG com os dois modelos
-     * do par recomendado e mistura as saídas meio a meio, devolvendo
+     * Modo combinado para o lote: amplia o PNG com os dois modelos
+     * do par escolhido e mistura as saídas meio a meio, devolvendo
      * o PNG final. Os modelos são recarregados a cada chamada (o
      * motor nativo guarda um modelo por vez): o custo extra é o
      * carregamento, pequeno perto da inferência.
@@ -296,9 +330,10 @@ object NcnnEngine {
         context: Context,
         pngBytes: ByteArray,
         totalRamBytes: Long,
+        pair: List<UpscaleModel> = combinedPair,
     ): ByteArray? {
-        val outputs = ArrayList<Bitmap>(RECOMMENDED_PAIR.size)
-        for (model in RECOMMENDED_PAIR) {
+        val outputs = ArrayList<Bitmap>(pair.size)
+        for (model in pair) {
             if (!loadModel(context, model)) return null
             val outPng = upscalePng(pngBytes, totalRamBytes) ?: run {
                 lastError = nativeGetLastError()

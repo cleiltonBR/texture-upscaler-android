@@ -1,6 +1,7 @@
 package br.dev.cleilton.upscaler.domain
 
 import android.net.Uri
+import br.dev.cleilton.upscaler.engine.OutputFormat
 
 /** Estado de um arquivo dentro de um lote por pasta. */
 enum class BatchStatus {
@@ -13,10 +14,9 @@ enum class BatchStatus {
 
 /**
  * Uma textura da pasta de entrada (PNG ou DDS), com seu caminho
- * relativo (subpastas). A saída usa o mesmo nome e o mesmo caminho
- * relativo na pasta de saída; entrada DDS sai como PNG com o mesmo
- * nome base (o PNG ampliado é o formato das texturas personalizadas
- * e não perde qualidade recomprimindo para DXT).
+ * relativo (subpastas). A saída usa o mesmo nome base e o mesmo
+ * caminho relativo na pasta de saída, com a extensão do formato de
+ * saída escolhido (PNG ou DDS — ver OutputFormat).
  */
 data class BatchItem(
     val inputUri: Uri,
@@ -36,11 +36,12 @@ data class BatchItem(
     val outputWidth: Int? = null,
     val outputHeight: Int? = null,
 ) {
-    /** Caminho da saída: mesmo nome; DDS vira PNG. */
+    /** Caminho da saída no formato escolhido: mesmo nome base. */
+    fun outputRelativePathFor(format: OutputFormat): String =
+        relativePath.substringBeforeLast('.', relativePath) +
+            "." + format.extension
+
+    /** Caminho da saída em PNG (padrão). */
     val outputRelativePath: String
-        get() = if (isDds) {
-            relativePath.substringBeforeLast('.', relativePath) + ".png"
-        } else {
-            relativePath
-        }
+        get() = outputRelativePathFor(OutputFormat.PNG)
 }

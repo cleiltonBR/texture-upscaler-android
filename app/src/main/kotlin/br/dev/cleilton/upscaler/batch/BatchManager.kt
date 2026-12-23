@@ -9,9 +9,9 @@ import androidx.documentfile.provider.DocumentFile
 import br.dev.cleilton.upscaler.domain.BatchItem
 import br.dev.cleilton.upscaler.domain.BatchStatus
 import br.dev.cleilton.upscaler.engine.DdsDecoder
+import br.dev.cleilton.upscaler.engine.DdsEncoder
 import br.dev.cleilton.upscaler.engine.NcnnEngine
-import br.dev.cleilton.upscaler.engine.RECOMMENDED_LABEL
-import br.dev.cleilton.upscaler.engine.RECOMMENDED_PAIR
+import br.dev.cleilton.upscaler.engine.OutputFormat
 import br.dev.cleilton.upscaler.engine.modelForScale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +44,8 @@ data class BatchState(
     val lastBefore: Bitmap? = null,
     val lastAfter: Bitmap? = null,
     val lastItemName: String? = null,
+    /** Formato do arquivo de saída (PNG ou DDS), escolhido na tela. */
+    val outputFormat: OutputFormat = OutputFormat.PNG,
 )
 
 /**
@@ -63,6 +65,7 @@ object BatchManager {
     private const val PREFS = "upscaler_prefs"
     private const val KEY_INPUT = "input_tree_uri"
     private const val KEY_OUTPUT = "output_tree_uri"
+    private const val KEY_FORMAT = "output_format_id"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -98,6 +101,9 @@ object BatchManager {
             persisted.any { it.uri == output && it.isReadPermission }
         _state.update {
             it.copy(
+                outputFormat = OutputFormat.byId(
+                    prefs.getString(KEY_FORMAT, null),
+                ),
                 inputUri = if (inputOk) input else null,
                 outputUri = if (outputOk) output else null,
                 inputLabel = if (inputOk) treeLabel(input) else "nenhuma pasta escolhida",
@@ -105,6 +111,22 @@ object BatchManager {
             )
         }
         if (inputOk && autoScan) scan(context)
+    }
+
+    /** Escolhe o formato de saída (PNG/DDS) e persiste a escolha. */
+    fun setOutputFormat(context: Context, format: OutputFormat) {
+        _state.update { it.copy(outputFormat = format) }
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_FORMAT, format.id).apply()
+        } catch (e: Exception) {
+            // Sem persistir, a escolha vale só nesta sessão.
+        }
+        // A lista muda de estado: o que já existe na saída depende da
+        // extensão do formato escolhido.
+        if (_state.value.inputUri != null && !_state.value.running) {
+            scan(context)
+        }
     }
 
     /**
@@ -232,7 +254,10 @@ object BatchManager {
                 formatLabel = probe?.third,
             )
             val skipped = outRoot != null &&
-                outputExists(outRoot, item.outputRelativePath)
+                outputExists(
+                    outRoot,
+                    item.outputRelativePathFor(_state.value.outputFormat),
+                )
             item.copy(
                 status = if (skipped) BatchStatus.PULADA else BatchStatus.PENDENTE,
                 error = if (skipped) "já existe na saída" else null,
@@ -351,11 +376,13 @@ object BatchManager {
         // a retomada automática após a morte do processo usar o mesmo).
         NcnnEngine.restoreSelectedModel(context)
         val effectiveModel = modelForScale(scale, NcnnEngine.selectedModel)
-        // Modo Recomendado (4x): dois modelos combinados (Remacri +
-        // UltraSharp, mistura meio a meio). No 2x continua o rápido.
+        // Modo combinado (4x): dois modelos escolhidos, mistura meio
+        // a meio. No 2x continua o modelo rápido.
         val combined = NcnnEngine.combinedMode && scale == 4
+        val combinedPair = NcnnEngine.combinedPair
+        val outputFormat = _state.value.outputFormat
         val modelLabel =
-            if (combined) "$RECOMMENDED_LABEL (Remacri + UltraSharp)"
+            if (combined) NcnnEngine.combinedLabel(combinedPair)
             else effectiveModel.label
         val startMs = System.currentTimeMillis()
         _state.update {
@@ -382,7 +409,7 @@ object BatchManager {
         // No modo combinado os modelos são recarregados por item (o
         // motor guarda um por vez); aqui só confere que o primeiro
         // do par carrega, para falhar cedo se faltar arquivo.
-        val firstModel = if (combined) RECOMMENDED_PAIR[0] else effectiveModel
+        val firstModel = if (combined) combinedPair[0] else effectiveModel
         if (!NcnnEngine.loadModel(context, firstModel)) {
             ticker.cancel()
             _state.update {
@@ -433,8 +460,8 @@ object BatchManager {
                 val t0 = System.currentTimeMillis()
                 try {
                     // Re-checa a saída: pode ter surgido durante o lote.
-                    // (DDS sai como PNG com o mesmo nome base.)
-                    if (outputExists(outRoot, item.outputRelativePath)) {
+                    val outputRel = item.outputRelativePathFor(outputFormat)
+                    if (outputExists(outRoot, outputRel)) {
                         updateItem(i) {
                             it.copy(status = BatchStatus.PULADA, error = "já existe na saída")
                         }
@@ -472,12 +499,30 @@ object BatchManager {
                     // 2x é a saída 4x do modelo rápido reduzida pela
                     // metade com filtro (bilinear) — o modelo efetivo
                     // já é o general-x4v3 quando scale == 2.
-                    val outBytes = if (scale == 2) {
+                    val pngBytes = if (scale == 2) {
                         downscalePng(out4x, item.width * 2, item.height * 2)
                     } else {
                         out4x
                     }
-                    writeOutput(context, outRoot, item.outputRelativePath, outBytes)
+                    // Formato de saída: PNG direto, ou DDS codificado
+                    // (DXT5/DXT1/sem compressão, com mipmaps) para a
+                    // textura continuar em DDS no emulador.
+                    val outBytes = if (outputFormat.isDds) {
+                        val bmp = BitmapFactory.decodeByteArray(
+                            pngBytes, 0, pngBytes.size,
+                        ) ?: throw IllegalStateException(
+                            "não foi possível decodificar a saída para DDS",
+                        )
+                        val dds = DdsEncoder.encode(bmp, outputFormat)
+                        bmp.recycle()
+                        dds
+                    } else {
+                        pngBytes
+                    }
+                    writeOutput(
+                        context, outRoot, outputRel, outBytes,
+                        outputFormat.mimeType,
+                    )
                     val dt = System.currentTimeMillis() - t0
                     updateItem(i) {
                         it.copy(
@@ -490,7 +535,7 @@ object BatchManager {
                     _state.update {
                         it.copy(
                             lastBefore = decodeThumbnail(bytes, 512),
-                            lastAfter = decodeThumbnail(outBytes, 512),
+                            lastAfter = decodeThumbnail(pngBytes, 512),
                             lastItemName = item.relativePath,
                         )
                     }
@@ -515,7 +560,7 @@ object BatchManager {
                 append(if (cancelled) "Lote cancelado. " else "Lote concluído. ")
                 append("$done concluídas, $skipped puladas, $failed falhas")
                 append(" em ${formatDuration(totalMs)}.")
-                append(" Modelo: $modelLabel.")
+                append(" Modelo: $modelLabel. Saída: ${outputFormat.label}.")
                 if (failed > 0) {
                     append("\nFalhas:")
                     s.items.filter { it.status == BatchStatus.FALHOU }.forEach {
@@ -561,7 +606,7 @@ object BatchManager {
     fun outputFileUri(context: Context, item: BatchItem): Uri? {
         val outputUri = _state.value.outputUri ?: return null
         val outRoot = DocumentFile.fromTreeUri(context, outputUri) ?: return null
-        val rel = item.outputRelativePath
+        val rel = item.outputRelativePathFor(_state.value.outputFormat)
         val dir = navigate(outRoot, rel.substringBeforeLast('/', ""), false)
             ?: return null
         val file = dir.findFile(rel.substringAfterLast('/')) ?: return null
@@ -595,15 +640,16 @@ object BatchManager {
         outRoot: DocumentFile,
         relativePath: String,
         bytes: ByteArray,
+        mimeType: String = "image/png",
     ) {
         val name = relativePath.substringAfterLast('/')
         val dir = navigate(outRoot, relativePath.substringBeforeLast('/', ""), true)
             ?: throw IllegalStateException("não foi possível abrir a pasta de saída")
         // Grava em arquivo temporário e renomeia — uma interrupção no
-        // meio nunca deixa um PNG pela metade no lugar do bom.
+        // meio nunca deixa um arquivo pela metade no lugar do bom.
         val tmpName = ".tmp-$name"
         dir.findFile(tmpName)?.delete()
-        val tmp = dir.createFile("image/png", tmpName)
+        val tmp = dir.createFile(mimeType, tmpName)
             ?: throw IllegalStateException("não foi possível criar '$name' na saída")
         context.contentResolver.openOutputStream(tmp.uri)?.use { it.write(bytes) }
             ?: throw IllegalStateException("não foi possível escrever '$name'")
