@@ -88,7 +88,7 @@ val UPSCALE_MODELS: List<UpscaleModel> = listOf(
         paramAsset = "realesr-general-x4v3.param",
         binAsset = "realesr-general-x4v3.bin",
         license = "BSD-3-Clause",
-        description = "Real-ESRGAN general-x4v3 — modelo leve e rápido, é o do 2x. Positivo: velocidade e fidelidade. Efeito colateral: detalhe suave, o que mais lava dos modelos.",
+        description = "Real-ESRGAN general-x4v3 — modelo leve e rápido, bom para 2x rápido. Positivo: velocidade e fidelidade. Efeito colateral: detalhe suave, o que mais lava dos modelos.",
     ),
     UpscaleModel(
         id = "siax",
@@ -235,23 +235,15 @@ fun modelById(id: String?): UpscaleModel? =
     UPSCALE_MODELS.firstOrNull { it.id == id }
 
 /**
- * Modelo efetivo para uma ampliação.
- *
- * 2x usa SEMPRE o modelo rápido (general-x4v3): o 2x de antes rodava
- * a inferência 4x completa do modelo escolhido e depois reduzia para
- * 2x — ou seja, custava o mesmo que o 4x. Com o modelo leve, o 2x
- * fica claramente mais rápido que o 4x no mesmo aparelho. O 4x usa o
- * modelo escolhido na tela.
- *
- * Não existe modelo 2x de verdade viável para texturas de jogo na
- * família Real-ESRGAN com NCNN oficial: o único 2x oficial é o
- * realesr-animevideov3-x2, treinado para vídeo de anime (domínio
- * errado — suavizaria pedra/madeira/metal) e exigiria parametrizar a
- * escala no motor nativo (kScale é 4 em todo o pipeline). Avaliado e
- * descartado nesta fase; ver FASE2.md.
+ * Modelo efetivo para uma ampliação: sempre o escolhido na tela,
+ * no 2x e no 4x (correção de 2026-12-23 — antes o 2x forçava o
+ * modelo rápido general-x4v3 e ignorava a escolha do Cleilton).
+ * No 2x o modelo roda a inferência 4x e a saída é reduzida pela
+ * metade, então o 2x custa o mesmo tempo do 4x com o mesmo modelo;
+ * quem quiser 2x rápido escolhe o x4v3 ou um compacto na tela.
  */
 fun modelForScale(scale: Int, selected: UpscaleModel): UpscaleModel =
-    if (scale == 2) FAST_MODEL else selected
+    selected
 
 /**
  * Modo Recomendado (combinado): roda o Remacri e o UltraSharp na

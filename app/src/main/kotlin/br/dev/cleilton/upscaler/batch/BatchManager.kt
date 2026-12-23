@@ -429,14 +429,14 @@ object BatchManager {
         }
         cancelRequested = false
         pauseRequested = false
-        // Modelo efetivo: 2x usa sempre o rápido (general-x4v3); 4x usa
-        // o modelo escolhido na tela (restaurado das configurações, para
-        // a retomada automática após a morte do processo usar o mesmo).
+        // Modelo efetivo: o escolhido na tela, no 2x e no 4x
+        // (restaurado das configurações, para a retomada automática
+        // após a morte do processo usar o mesmo).
         NcnnEngine.restoreSelectedModel(context)
         val effectiveModel = modelForScale(scale, NcnnEngine.selectedModel)
-        // Modo combinado (4x): dois modelos escolhidos, mistura meio
-        // a meio. No 2x continua o modelo rápido.
-        val combined = NcnnEngine.combinedMode && scale == 4
+        // Modo combinado: dois modelos escolhidos, mistura meio a
+        // meio, no 4x e no 2x (saída reduzida pela metade no 2x).
+        val combined = NcnnEngine.combinedMode
         val combinedPair = NcnnEngine.combinedPair
         val outputFormat = _state.value.outputFormat
         val modelLabel =
@@ -551,8 +551,7 @@ object BatchManager {
                     // ligado: par combinado, mesmo se o lote estiver
                     // em modelo único. É opcional, textura a textura.
                     val itemCombined = combined ||
-                        (_state.value.priorityTreatment && item.priority &&
-                            scale == 4)
+                        (_state.value.priorityTreatment && item.priority)
                     val out4x = if (itemCombined) {
                         NcnnEngine.upscalePngCombined(
                             context, bytes, totalRam, combinedPair,
@@ -572,9 +571,8 @@ object BatchManager {
                     } ?: throw IllegalStateException(
                         NcnnEngine.lastError.ifBlank { "falha no upscale" },
                     )
-                    // 2x é a saída 4x do modelo rápido reduzida pela
-                    // metade com filtro (bilinear) — o modelo efetivo
-                    // já é o general-x4v3 quando scale == 2.
+                    // 2x é a saída 4x do modelo escolhido reduzida
+                    // pela metade com filtro (bilinear).
                     val pngBytes = if (scale == 2) {
                         downscalePng(out4x, item.width * 2, item.height * 2)
                     } else {

@@ -200,9 +200,7 @@ fun MainScreen(
                 }
             }
         }
-        // Modelo: vale para o 4x (lote e teste rápido). O 2x usa
-        // sempre o modelo rápido (general-x4v3) — é o que deixa o 2x
-        // mais rápido que o 4x no mesmo aparelho.
+        // Modelo: vale para o 2x e o 4x, lote e textura única.
         item {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -300,7 +298,7 @@ fun MainScreen(
                         "Remacri = mais natural. x4plus = equilíbrio. " +
                         "HFA2k e AnimeVideo = desenho. x4v3 = rápido.",
                 )
-                Text("2x usa sempre o modelo rápido (general-x4v3).")
+                Text("O modelo escolhido vale no 2x e no 4x. No 2x ele roda em 4x e reduz pela metade, então leva o mesmo tempo do 4x; para 2x rápido, escolha o x4v3 ou um compacto.")
                 // Importar modelo personalizado: par NCNN pronto ou
                 // .pth ESRGAN 4x convertido no próprio aplicativo.
                 Spacer(Modifier.height(8.dp))

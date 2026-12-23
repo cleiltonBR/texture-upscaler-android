@@ -557,13 +557,14 @@ class MainActivity : ComponentActivity() {
     ) {
         busy = true
         setStatus("Carregando modelo…")
-        // Modo Recomendado (4x): combina Remacri + UltraSharp, mistura
-        // meio a meio — nitidez sem distorcer, no dobro do tempo.
-        if (combinedMode && scale == 4) {
+        // Modo combinado: dois modelos escolhidos, mistura meio a
+        // meio, no dobro do tempo. Vale no 4x e no 2x (no 2x a saída
+        // combinada 4x é reduzida pela metade).
+        if (combinedMode) {
             lifecycleScope.launch(Dispatchers.Default) {
                 withContext(Dispatchers.Main) {
                     setStatus("Ampliando ${input.width}×${input.height} → " +
-                        "${input.width * 4}×${input.height * 4} (4x, " +
+                        "${input.width * scale}×${input.height * scale} (${scale}x, " +
                         "${if (useVulkan) "Vulkan" else "CPU"}, " +
                         "${NcnnEngine.combinedLabel(combinedPair)})…")
                 }
@@ -574,22 +575,30 @@ class MainActivity : ComponentActivity() {
                 )
                 withContext(Dispatchers.Main) {
                     if (result == null) {
-                        setStatus("Falha no upscale (4x, combinado): " +
+                        setStatus("Falha no upscale (${scale}x, combinado): " +
                             NcnnEngine.lastError.ifBlank {
                                 "sem detalhe (ver logcat: tag UpscalerEngine)"
                             })
                     } else {
+                        val finalBitmap = if (scale == 2) {
+                            android.graphics.Bitmap.createScaledBitmap(
+                                result.bitmap,
+                                input.width * 2, input.height * 2, true,
+                            )
+                        } else {
+                            result.bitmap
+                        }
                         setOutcome(UpscaleOutcome(
                             original = input,
-                            upscaled = result.bitmap,
+                            upscaled = finalBitmap,
                             timeMs = result.timeMs,
                             peakMemoryMb = result.peakMemoryMb,
                             tileSize = result.tileSize,
                             usedVulkan = result.usedVulkan,
-                            scale = result.scale,
+                            scale = scale,
                             modelLabel = result.modelLabel,
                         ))
-                        setStatus("Concluído 4x (${if (result.usedVulkan) "Vulkan" else "CPU"}, " +
+                        setStatus("Concluído ${scale}x (${if (result.usedVulkan) "Vulkan" else "CPU"}, " +
                             "${result.modelLabel}).")
                     }
                     busy = false
@@ -597,8 +606,7 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        // 2x usa sempre o modelo rápido (general-x4v3); 4x usa o
-        // modelo escolhido na tela — ver modelForScale.
+        // O modelo escolhido vale no 2x e no 4x — ver modelForScale.
         val effectiveModel = modelForScale(scale, selectedModel)
         lifecycleScope.launch(Dispatchers.Default) {
             val loaded = NcnnEngine.loadModel(this@MainActivity, effectiveModel)
