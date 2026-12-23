@@ -167,7 +167,7 @@ class BatchService : Service() {
                     // pastas já estão lembradas nas configurações; a
                     // varredura síncrona reconstrói a fila a partir do
                     // disco (o que já existe na saída nasce PULADA).
-                    BatchManager.restore(applicationContext, autoScan = false)
+                    BatchManager.restore(applicationContext, restoreFolders = true)
                     BatchManager.rescanSync(applicationContext)
                 }
                 BatchManager.runBatchLoop(applicationContext, scale)

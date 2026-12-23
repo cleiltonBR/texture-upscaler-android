@@ -97,11 +97,31 @@ object BatchManager {
     // Pastas (SAF, permissão persistível, lembradas nas configurações)
     // ------------------------------------------------------------------
 
-    /** Restaura as pastas lembradas, se a permissão persistível ainda vale. */
-    fun restore(context: Context, autoScan: Boolean = true) {
+    /**
+     * Restaura só as preferências (formato de saída e tratamento das
+     * prioritárias). As pastas do lote NÃO voltam sozinhas ao abrir o
+     * aplicativo (pedido do Cleilton, 2026-12-23): nada é listado sem
+     * ele escolher a pasta de novo, para nenhuma opção ficar bloqueada
+     * esperando a listagem do pacote inteiro. A listagem acontece
+     * quando ele escolhe a pasta de entrada ou toca em listar.
+     *
+     * Exceção: [restoreFolders] só é usado pelo serviço ao retomar um
+     * lote já iniciado depois que o processo morreu — aí as pastas
+     * lembradas voltam (sem varredura; quem reconstrói a fila é o
+     * rescanSync do serviço), porque o lote já estava em andamento.
+     */
+    fun restore(context: Context, restoreFolders: Boolean = false) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val input = prefs.getString(KEY_INPUT, null)?.let { Uri.parse(it) }
-        val output = prefs.getString(KEY_OUTPUT, null)?.let { Uri.parse(it) }
+        val input = if (restoreFolders) {
+            prefs.getString(KEY_INPUT, null)?.let { Uri.parse(it) }
+        } else {
+            null
+        }
+        val output = if (restoreFolders) {
+            prefs.getString(KEY_OUTPUT, null)?.let { Uri.parse(it) }
+        } else {
+            null
+        }
         val persisted = context.contentResolver.persistedUriPermissions
         val inputOk = input != null &&
             persisted.any { it.uri == input && it.isReadPermission }
@@ -109,17 +129,20 @@ object BatchManager {
             persisted.any { it.uri == output && it.isReadPermission }
         _state.update {
             it.copy(
+                inputUri = if (inputOk) input else it.inputUri,
+                outputUri = if (outputOk) output else it.outputUri,
+                inputLabel = if (inputOk) treeLabel(input) else it.inputLabel,
+                outputLabel = if (outputOk) {
+                    treeLabel(output)
+                } else {
+                    it.outputLabel
+                },
                 outputFormat = OutputFormat.byId(
                     prefs.getString(KEY_FORMAT, null),
                 ),
                 priorityTreatment = prefs.getBoolean(KEY_PRIORITY, false),
-                inputUri = if (inputOk) input else null,
-                outputUri = if (outputOk) output else null,
-                inputLabel = if (inputOk) treeLabel(input) else "nenhuma pasta escolhida",
-                outputLabel = if (outputOk) treeLabel(output) else "nenhuma pasta escolhida",
             )
         }
-        if (inputOk && autoScan) scan(context)
     }
 
     /** Escolhe o formato de saída (PNG/DDS) e persiste a escolha. */
