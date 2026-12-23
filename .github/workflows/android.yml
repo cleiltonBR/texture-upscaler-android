@@ -158,6 +158,29 @@ jobs:
           echo "35330ececcea33b6c397a72548e788d5d53becee4734c50b7fada36e89f10a86  realesrnet-x4plus.param" | sha256sum -c -
           echo "26bccfcc82d9e8260c0c6b0dffb34ab297982740882d1f33c6d423f70b562c40  realesrnet-x4plus.bin" | sha256sum -c -
 
+- name: Download detail models
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets
+          base="https://raw.githubusercontent.com/upscayl/custom-models/main/models"
+          curl -fL -o app/src/main/assets/superscale-sp-4x.param "$base/4x_NMKD-Superscale-SP_178000_G.param"
+          curl -fL -o app/src/main/assets/superscale-sp-4x.bin "$base/4x_NMKD-Superscale-SP_178000_G.bin"
+          curl -fL -o app/src/main/assets/lsdirplusc-4x.param "$base/4xLSDIRplusC.param"
+          curl -fL -o app/src/main/assets/lsdirplusc-4x.bin "$base/4xLSDIRplusC.bin"
+          curl -fL -o app/src/main/assets/lsdir-4x.param "$base/4xLSDIR.param"
+          curl -fL -o app/src/main/assets/lsdir-4x.bin "$base/4xLSDIR.bin"
+          curl -fL -o app/src/main/assets/lsdircompact-4x.param "$base/4xLSDIRCompactC3.param"
+          curl -fL -o app/src/main/assets/lsdircompact-4x.bin "$base/4xLSDIRCompactC3.bin"
+          cd app/src/main/assets
+          echo "519bffb4912e295155d3cb5d6a29639d217ccca55f80962d8f677ef777a65b7a  superscale-sp-4x.param" | sha256sum -c -
+          echo "6ea113a9c9066b296ba147fa0939f704462bac000b42e6a79e8fb3b7526d67a4  superscale-sp-4x.bin" | sha256sum -c -
+          echo "4576ed5c2fc5fa250d3c3d585ef02248f26abdfc1867088078f501fe71e5d61e  lsdirplusc-4x.param" | sha256sum -c -
+          echo "6df18c714bb7d4ac63ca8a1fb1f1b2712fe3ef5a4b36f09bfa9b827da167ae81  lsdirplusc-4x.bin" | sha256sum -c -
+          echo "4576ed5c2fc5fa250d3c3d585ef02248f26abdfc1867088078f501fe71e5d61e  lsdir-4x.param" | sha256sum -c -
+          echo "0622f182f0a940b395e4fc70e2707b285e016fa4b014e855205eb40efddfb853  lsdir-4x.bin" | sha256sum -c -
+          echo "6e3795fb5b6c68b2c39822e78bf83b575c918f96e9db6c36934a79e7d491d5e1  lsdircompact-4x.param" | sha256sum -c -
+          echo "692aa5e70c86522ce2d72b94f372751339a2fee65f515d06da5d496d8cf93667  lsdircompact-4x.bin" | sha256sum -c -
+
       - name: Build debug APK
         # O gradlew perde o bit de execução no envio via API do GitHub,
         # então dar chmod aqui (run #3 falhou com Permission denied, 126).
