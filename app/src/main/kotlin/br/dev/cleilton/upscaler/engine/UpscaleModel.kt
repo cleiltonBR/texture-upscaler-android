@@ -43,7 +43,18 @@ data class UpscaleModel(
     val license: String,
     /** Para que serve / quando usar. */
     val description: String,
-)
+    /**
+     * Modelo personalizado importado pelo usuário: caminho do .param
+     * no armazenamento interno (null nos embutidos, que vivem em
+     * assets). Ver [CustomModels].
+     */
+    val customParamPath: String? = null,
+    /** Caminho do .bin do modelo personalizado (null nos embutidos). */
+    val customBinPath: String? = null,
+) {
+    /** true quando é modelo importado pelo usuário. */
+    val isCustom: Boolean get() = customParamPath != null
+}
 
 /** Todos os modelos, na ordem da tela. O primeiro é o padrão. */
 val UPSCALE_MODELS: List<UpscaleModel> = listOf(
@@ -151,8 +162,63 @@ val UPSCALE_MODELS: List<UpscaleModel> = listOf(
         license = "CC-BY-4.0",
         description = "4xLSDIRCompactC3 (Phhofm) — modelo leve da família LSDIR. Positivo: muito rápido para lote grande, detalhe melhor que o x4v3. Efeito colateral: abaixo dos modelos grandes, pode lavar textura visível.",
     ),
-)
-/** Modelo padrão (x4plus, o da Fase 0). */
+    UpscaleModel(
+        id = "ultramix",
+        label = "UltraMix Balanced (mista)",
+        paramAsset = "ultramix-balanced-4x.param",
+        binAsset = "ultramix-balanced-4x.bin",
+        license = "CC-BY-NC-SA-4.0",
+        description = "4x UltraMix Balanced — mistura de modelos num só, para textura mista. Positivo: um modelo só resolve quase tudo, nitidez com naturalidade. Efeito colateral: em textura muito específica perde para o modelo especializado dela.",
+    ),
+    UpscaleModel(
+        id = "hdcube3",
+        label = "HDcube 3 (console antigo)",
+        paramAsset = "hdcube3-4x.param",
+        binAsset = "hdcube3-4x.bin",
+        license = "CC-BY-NC-SA-4.0",
+        description = "4xHDcube 3 (Venomalia) — treinado em textura de GameCube/Wii, serve p/ Xbox e PS2 da época. Positivo: remove compressão DXT, erro de paleta e dithering, saída limpa e clara. Efeito colateral: estilização forte, pode mudar um pouco a cor e suavizar grão fino.",
+    ),
+    UpscaleModel(
+        id = "hdcube4compact",
+        label = "HDcube 4 Compact (rápido)",
+        paramAsset = "hdcube4compact-4x.param",
+        binAsset = "hdcube4compact-4x.bin",
+        license = "CC-BY-NC-SA-4.0",
+        description = "4xHDcube 4 Compact (Venomalia) — versão leve da família HDcube. Positivo: muito rápido com nitidez acima dos compactos comuns e limpeza de artefato de console. Efeito colateral: detalhe abaixo do HDcube 3 de perto.",
+    ),
+    UpscaleModel(
+        id = "bsrgan",
+        label = "BSRGAN (restauração fiel)",
+        paramAsset = "bsrgan-4x.param",
+        binAsset = "bsrgan-4x.bin",
+        license = "Apache-2.0",
+        description = "BSRGAN — restauração de imagem degradada. Positivo: cores fiéis e o menos grão inventado de todos, recupera textura ruim sem inventar detalhe. Efeito colateral: lava detalhe fino, tipo linha e ícone pequeno.",
+    ),
+    UpscaleModel(
+        id = "realsr",
+        label = "RealSR (grão forte)",
+        paramAsset = "realsr-4x.param",
+        binAsset = "realsr-4x.bin",
+        license = "Apache-2.0",
+        description = "RealSR DF2K_JPEG — focado em imagem comprimida. Positivo: segura e inventa grão forte, detalhe acima do LSDIRplusC. Efeito colateral: segura também o defeito, artefato de compressão pode virar detalhe.",
+    ),
+    UpscaleModel(
+        id = "realisticrescaler",
+        label = "RealisticRescaler (fotográfico)",
+        paramAsset = "realisticrescaler-4x.param",
+        binAsset = "realisticrescaler-4x.bin",
+        license = "WTFPL",
+        description = "4x RealisticRescaler — textura realista fotográfica. Positivo: grão forte e realista, acima do LSDIRplusC em nitidez. Efeito colateral: tende a inventar detalhe e pode mudar um pouco a cor.",
+    ),
+    UpscaleModel(
+        id = "pbrify",
+        label = "PBRify (textura de jogo)",
+        paramAsset = "pbrify-span-4x.param",
+        binAsset = "pbrify-span-4x.bin",
+        license = "CC0",
+        description = "4x-PBRify SPAN (Kim2091) — feito só para textura de jogo, o do pacote do Big Red One. Positivo: maior nitidez dos modelos leves, limpa compressão DDS e halo, muito rápido. Efeito colateral: grão forte pode exagerar em textura simples ou lisa.",
+    ),
+)/** Modelo padrão (x4plus, o da Fase 0). */
 val DEFAULT_MODEL: UpscaleModel = UPSCALE_MODELS[0]
 
 /**
@@ -161,6 +227,10 @@ val DEFAULT_MODEL: UpscaleModel = UPSCALE_MODELS[0]
  */
 val FAST_MODEL: UpscaleModel = UPSCALE_MODELS.first { it.id == "x4v3" }
 
+/**
+ * Modelo embutido pelo id. Para incluir os personalizados importados
+ * (que vivem em disco), use [CustomModels.byId].
+ */
 fun modelById(id: String?): UpscaleModel? =
     UPSCALE_MODELS.firstOrNull { it.id == id }
 

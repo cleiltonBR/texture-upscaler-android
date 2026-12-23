@@ -122,10 +122,13 @@ object NcnnEngine {
     fun restoreSelectedModel(context: Context) {
         try {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            modelById(prefs.getString(KEY_MODEL, null))?.let { selectedModel = it }
+            // Inclui os personalizados importados: um lote retomado
+            // com modelo personalizado continua com ele.
+            CustomModels.byId(context, prefs.getString(KEY_MODEL, null))
+                ?.let { selectedModel = it }
             combinedMode = prefs.getBoolean(KEY_COMBINED, false)
             val pairIds = prefs.getString(KEY_COMBINED_PAIR, null)
-                ?.split(",")?.mapNotNull { modelById(it.trim()) }
+                ?.split(",")?.mapNotNull { CustomModels.byId(context, it.trim()) }
             if (pairIds != null && pairIds.size == 2) combinedPair = pairIds
         } catch (e: Exception) {
             // Sem restaurar, fica o padrão (x4plus, sem combinado).
@@ -190,7 +193,11 @@ object NcnnEngine {
         }
     }
 
-    /** Carrega o modelo [model] a partir de assets. Retorna false se faltar arquivo. */
+    /**
+     * Carrega o modelo [model]: embutido vem de assets; personalizado
+     * importado vem do armazenamento interno. Retorna false se faltar
+     * arquivo.
+     */
     fun loadModel(context: Context, model: UpscaleModel = selectedModel): Boolean {
         // Garante que o nativo carregue com o motor escolhido (o flag
         // nativo pode ter sido recriado com o processo).
@@ -208,22 +215,50 @@ object NcnnEngine {
         }
         // Registra os nomes dos arquivos do modelo no nativo: o caminho
         // AAsset usa estes nomes (antes eram fixos em realesrgan-x4plus).
+        // Modelo personalizado NÃO está em assets: registram-se nomes
+        // inexistentes de propósito, para o nativo falhar no AAsset e
+        // usar os buffers em memória lidos do armazenamento interno —
+        // sem isso ele carregaria o modelo embutido anterior em
+        // silêncio. O fallback CPU segue o mesmo caminho.
         try {
-            nativeSetModelAssetNames(model.paramAsset, model.binAsset)
+            if (model.isCustom) {
+                nativeSetModelAssetNames(
+                    "models-custom/${model.id}.param",
+                    "models-custom/${model.id}.bin",
+                )
+            } else {
+                nativeSetModelAssetNames(model.paramAsset, model.binAsset)
+            }
         } catch (e: Exception) {
             lastError = "não foi possível registrar os arquivos do modelo: ${e.message}"
         }
         val param = try {
-            context.assets.open(model.paramAsset).readBytes()
+            if (model.isCustom) {
+                java.io.File(model.customParamPath!!).readBytes()
+            } else {
+                context.assets.open(model.paramAsset).readBytes()
+            }
         } catch (e: Exception) {
-            lastError = "${model.paramAsset} não encontrado em assets"
+            lastError = if (model.isCustom) {
+                "arquivo do modelo personalizado ${model.label} não encontrado"
+            } else {
+                "${model.paramAsset} não encontrado em assets"
+            }
             loadedModel = null
             return false
         }
         val bin = try {
-            context.assets.open(model.binAsset).readBytes()
+            if (model.isCustom) {
+                java.io.File(model.customBinPath!!).readBytes()
+            } else {
+                context.assets.open(model.binAsset).readBytes()
+            }
         } catch (e: Exception) {
-            lastError = "${model.binAsset} não encontrado em assets"
+            lastError = if (model.isCustom) {
+                "pesos do modelo personalizado ${model.label} não encontrados"
+            } else {
+                "${model.binAsset} não encontrado em assets"
+            }
             loadedModel = null
             return false
         }

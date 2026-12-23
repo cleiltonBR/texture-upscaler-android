@@ -28,7 +28,10 @@ import br.dev.cleilton.upscaler.engine.DdsEncoder
 import br.dev.cleilton.upscaler.engine.OutputFormat
 import br.dev.cleilton.upscaler.engine.RECOMMENDED_PAIR
 import br.dev.cleilton.upscaler.engine.DEFAULT_MODEL
+import br.dev.cleilton.upscaler.engine.CustomModels
 import br.dev.cleilton.upscaler.engine.NcnnEngine
+import br.dev.cleilton.upscaler.engine.PthConverter
+import br.dev.cleilton.upscaler.engine.UPSCALE_MODELS
 import br.dev.cleilton.upscaler.engine.UpscaleModel
 import br.dev.cleilton.upscaler.engine.modelForScale
 import br.dev.cleilton.upscaler.ui.MainScreen
@@ -59,6 +62,12 @@ class MainActivity : ComponentActivity() {
     private var combinedPair by mutableStateOf<List<UpscaleModel>>(RECOMMENDED_PAIR)
     /** Seleção em andamento do par personalizado (1 ou 2 modelos). */
     private var pairSelection by mutableStateOf<List<UpscaleModel>>(RECOMMENDED_PAIR)
+    /** Modelos do seletor: embutidos + personalizados importados. */
+    private var models by mutableStateOf<List<UpscaleModel>>(UPSCALE_MODELS)
+    /** Só os personalizados, para a lista com excluir. */
+    private var customModels by mutableStateOf<List<UpscaleModel>>(emptyList())
+    /** Resultado da última importação de modelo (sucesso ou erro). */
+    private var importStatus by mutableStateOf<String?>(null)
     /** true quando o app está isento da otimização de bateria. */
     private var batteryExempt by mutableStateOf(false)
 
@@ -126,6 +135,12 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    private val pickModelFiles =
+        registerForActivityResult(
+            ActivityResultContracts.OpenMultipleDocuments(),
+        ) { uris ->
+            if (uris.isNotEmpty()) importModelFiles(uris)
+        }
     private val batteryExemptionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             // O usuário respondeu no diálogo do sistema (ou o ignorou):
@@ -163,6 +178,7 @@ class MainActivity : ComponentActivity() {
 
         // Restaura o modelo escolhido (persistido) e as pastas lembradas.
         NcnnEngine.restoreSelectedModel(this)
+        refreshModels()
         selectedModel = NcnnEngine.selectedModel
         combinedMode = NcnnEngine.combinedMode
         combinedPair = NcnnEngine.combinedPair
@@ -219,6 +235,13 @@ class MainActivity : ComponentActivity() {
                     NcnnEngine.setCombinedMode(this, false)
                     outcome = null
                 },
+                models = models,
+                customModels = customModels,
+                importStatus = importStatus,
+                onImportModel = {
+                    pickModelFiles.launch(arrayOf("*/*"))
+                },
+                onDeleteCustomModel = { custom -> deleteCustomModel(custom) },
                 combinedMode = combinedMode,
                 combinedPair = combinedPair,
                 pairSelection = pairSelection,
@@ -291,6 +314,112 @@ class MainActivity : ComponentActivity() {
                 },
             )
         }
+    }
+
+    /** Relê a lista de modelos (embutidos + personalizados). */
+    private fun refreshModels() {
+        customModels = CustomModels.all(this)
+        models = CustomModels.allModels(this)
+    }
+
+    /**
+     * Importa modelo personalizado dos arquivos escolhidos: um .pth
+     * (convertido no aplicativo) ou o par NCNN .param + .bin.
+     */
+    private fun importModelFiles(uris: List<Uri>) {
+        busy = true
+        importStatus = "Importando modelo…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = try {
+                val named = uris.map { uri ->
+                    uri to (queryDisplayName(uri) ?: "modelo")
+                }
+                val pth = named.firstOrNull {
+                    it.second.lowercase().endsWith(".pth")
+                }
+                val param = named.firstOrNull {
+                    it.second.lowercase().endsWith(".param")
+                }
+                val bin = named.firstOrNull {
+                    it.second.lowercase().endsWith(".bin")
+                }
+                when {
+                    pth != null -> {
+                        val tmp = java.io.File(
+                            cacheDir, "modelo-importado.pth",
+                        )
+                        contentResolver.openInputStream(pth.first)?.use { input ->
+                            tmp.outputStream().use { input.copyTo(it) }
+                        } ?: throw PthConverter.ConversionException(
+                            "Não consegui ler o arquivo ${pth.second}.",
+                        )
+                        val (model, info) = CustomModels.importPth(
+                            this@MainActivity, pth.second, tmp,
+                        )
+                        tmp.delete()
+                        "Modelo ${model.label} importado e convertido " +
+                            "no aplicativo (RRDB ${info.numBlocks} blocos, " +
+                            "${info.numFeat} canais). Ele já está no seletor."
+                    }
+                    param != null && bin != null -> {
+                        val paramBytes = contentResolver
+                            .openInputStream(param.first)
+                            ?.use { it.readBytes() }
+                            ?: throw PthConverter.ConversionException(
+                                "Não consegui ler o arquivo ${param.second}.",
+                            )
+                        val binBytes = contentResolver
+                            .openInputStream(bin.first)
+                            ?.use { it.readBytes() }
+                            ?: throw PthConverter.ConversionException(
+                                "Não consegui ler o arquivo ${bin.second}.",
+                            )
+                        val model = CustomModels.importNcnn(
+                            this@MainActivity, param.second,
+                            paramBytes, binBytes,
+                        )
+                        "Modelo ${model.label} importado. " +
+                            "Ele já está no seletor."
+                    }
+                    else -> throw PthConverter.ConversionException(
+                        "Selecione um arquivo .pth (modelo ESRGAN 4x) " +
+                            "ou os dois arquivos do par NCNN " +
+                            "(.param + .bin) de uma vez.",
+                    )
+                }
+            } catch (e: PthConverter.ConversionException) {
+                e.message ?: "Não consegui importar o modelo."
+            } catch (e: Exception) {
+                "Não consegui importar o modelo: ${e.message}"
+            }
+            withContext(Dispatchers.Main) {
+                refreshModels()
+                importStatus = result
+                busy = false
+            }
+        }
+    }
+
+    /**
+     * Exclui um modelo personalizado. Se ele estava selecionado ou
+     * no par combinado, a seleção volta ao padrão.
+     */
+    private fun deleteCustomModel(custom: UpscaleModel) {
+        CustomModels.delete(this, custom.id)
+        refreshModels()
+        if (selectedModel.id == custom.id) {
+            selectedModel = DEFAULT_MODEL
+            NcnnEngine.selectModel(this, DEFAULT_MODEL)
+        }
+        if (combinedPair.any { it.id == custom.id }) {
+            combinedPair = RECOMMENDED_PAIR
+            pairSelection = RECOMMENDED_PAIR
+            NcnnEngine.setCombinedPair(this, RECOMMENDED_PAIR)
+        } else if (pairSelection.any { it.id == custom.id }) {
+            pairSelection = combinedPair
+        }
+        importStatus = "Modelo ${custom.label} excluído."
+        outcome = null
     }
 
     override fun onResume() {

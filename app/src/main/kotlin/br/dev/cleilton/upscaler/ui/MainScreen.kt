@@ -59,7 +59,6 @@ import br.dev.cleilton.upscaler.engine.OutputFormat
 import br.dev.cleilton.upscaler.engine.RECOMMENDED_PAIR
 import br.dev.cleilton.upscaler.engine.RECOMMENDED_DESCRIPTION
 import br.dev.cleilton.upscaler.engine.RECOMMENDED_LABEL
-import br.dev.cleilton.upscaler.engine.UPSCALE_MODELS
 import br.dev.cleilton.upscaler.engine.UpscaleModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -88,6 +87,11 @@ fun MainScreen(
     onEngineChange: (Boolean) -> Unit,
     model: UpscaleModel,
     onModelChange: (UpscaleModel) -> Unit,
+    models: List<UpscaleModel>,
+    customModels: List<UpscaleModel>,
+    importStatus: String?,
+    onImportModel: () -> Unit,
+    onDeleteCustomModel: (UpscaleModel) -> Unit,
     combinedMode: Boolean,
     combinedPair: List<UpscaleModel>,
     pairSelection: List<UpscaleModel>,
@@ -236,7 +240,7 @@ fun MainScreen(
                                 enabled = !busy && !batchState.running,
                             ) { Text("Combinar dois modelos") }
                         }
-                        for (m in UPSCALE_MODELS) {
+                        for (m in models) {
                             val selected = if (combinedMode) {
                                 m in pairSelection
                             } else {
@@ -297,10 +301,46 @@ fun MainScreen(
                         "HFA2k e AnimeVideo = desenho. x4v3 = rápido.",
                 )
                 Text("2x usa sempre o modelo rápido (general-x4v3).")
+                // Importar modelo personalizado: par NCNN pronto ou
+                // .pth ESRGAN 4x convertido no próprio aplicativo.
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onImportModel,
+                    enabled = !busy && !batchState.running,
+                ) { Text("Importar modelo personalizado") }
+                Text(
+                    "Aceita o par NCNN (.param + .bin, selecione os " +
+                        "dois arquivos) ou um modelo ESRGAN/Real-ESRGAN " +
+                        "4x em .pth, convertido aqui no aplicativo. O " +
+                        "modelo importado entra no seletor acima e " +
+                        "funciona no lote, no combinado e na textura única.",
+                )
+                if (importStatus != null) {
+                    Text(importStatus)
+                }
+                for (custom in customModels) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "${custom.label} (personalizado)",
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = { onDeleteCustomModel(custom) },
+                            enabled = !busy && !batchState.running,
+                        ) { Text("Excluir") }
+                    }
+                }
                 Text(
                     "Créditos: Real-ESRGAN (BSD-3-Clause); NMKD Siax e " +
                         "Superscale SP (WTFPL); Nomos8kSC, HFA2k e " +
-                        "família LSDIR de Phhofm (CC-BY-4.0); " +
+                        "família LSDIR de Phhofm (CC-BY-4.0); HDcube de " +
+                        "Venomalia e UltraMix (CC-BY-NC-SA-4.0); " +
+                        "BSRGAN e RealSR (Apache-2.0); " +
+                        "RealisticRescaler (WTFPL); PBRify de " +
+                        "Kim2091 (CC0); " +
                         "UltraSharp e Remacri (CC-BY-NC-SA-4.0, uso não comercial).",
                 )
             }
