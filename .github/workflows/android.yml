@@ -181,6 +181,36 @@ jobs:
           echo "6e3795fb5b6c68b2c39822e78bf83b575c918f96e9db6c36934a79e7d491d5e1  lsdircompact-4x.param" | sha256sum -c -
           echo "692aa5e70c86522ce2d72b94f372751339a2fee65f515d06da5d496d8cf93667  lsdircompact-4x.bin" | sha256sum -c -
 
+      - name: Download and convert community models
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets /tmp/pth
+          curl -fL -o app/src/main/assets/ultramix-balanced-4x.param "https://raw.githubusercontent.com/upscayl/upscayl/main/resources/models/ultramix-balanced-4x.param"
+          curl -fL -o app/src/main/assets/ultramix-balanced-4x.bin "https://raw.githubusercontent.com/upscayl/upscayl/main/resources/models/ultramix-balanced-4x.bin"
+          curl -fL -o /tmp/pth/hdcube3.pth "https://raw.githubusercontent.com/Venomalia/HDcube/main/v3/4xHDcube3_500k.pth"
+          curl -fL -o /tmp/pth/hdcube4compact.pth "https://raw.githubusercontent.com/Venomalia/HDcube/main/v4Compact/4xHDCube4Compact.pth"
+          curl -fL -o /tmp/pth/bsrgan.pth "https://github.com/cszn/KAIR/releases/download/v1.0/BSRGAN.pth"
+          curl -fL -o /tmp/pth/pbrify.pth "https://raw.githubusercontent.com/Kim2091/PBRify_Remix/main/Extras/Old_Models/4x-PBRify_UpscalerSPANV4.pth"
+          curl -fL -o /tmp/pth/realsr.pth "https://drive.google.com/uc?export=download&confirm=1&id=1w8QbCLM6g-MMVlIhRERtSXrP-Dh7cPhm"
+          curl -fL -o /tmp/pth/realisticrescaler.pth "https://drive.google.com/uc?export=download&confirm=1&id=1RcqRuygqR5AwMLCT0olLIqLobs4mBkIi"
+          python3 -m pip install --quiet numpy
+          cd tools/convert-models
+          python3 convert_ncnn.py /tmp/pth/hdcube3.pth ../../app/src/main/assets/hdcube3-4x.param ../../app/src/main/assets/hdcube3-4x.bin
+          python3 convert_ncnn.py /tmp/pth/hdcube4compact.pth ../../app/src/main/assets/hdcube4compact-4x.param ../../app/src/main/assets/hdcube4compact-4x.bin
+          python3 convert_ncnn.py /tmp/pth/bsrgan.pth ../../app/src/main/assets/bsrgan-4x.param ../../app/src/main/assets/bsrgan-4x.bin
+          python3 convert_ncnn.py /tmp/pth/realsr.pth ../../app/src/main/assets/realsr-4x.param ../../app/src/main/assets/realsr-4x.bin
+          python3 convert_ncnn.py /tmp/pth/realisticrescaler.pth ../../app/src/main/assets/realisticrescaler-4x.param ../../app/src/main/assets/realisticrescaler-4x.bin
+          python3 convert_ncnn.py /tmp/pth/pbrify.pth ../../app/src/main/assets/pbrify-span-4x.param ../../app/src/main/assets/pbrify-span-4x.bin
+          cd ../../app/src/main/assets
+          echo "859ecba5b3592ecf3e76c93bed65e9f627b5236dd696aae5a84ecf8c93ab65ce  ultramix-balanced-4x.param" | sha256sum -c -
+          echo "171cae5968485d366b4fb575d232f98d117d94b766b15f22849cfccde40d2050  ultramix-balanced-4x.bin" | sha256sum -c -
+          echo "0a245fae78de0800c58b6508672cfe48dc5399a2f77c173c74aa90ae1ebd932b  hdcube3-4x.bin" | sha256sum -c -
+          echo "2aec37f755c5f5ddc436d799664d4afbe78b25773646ff2686252129eea02ba8  hdcube4compact-4x.bin" | sha256sum -c -
+          echo "68a72bfccc2b9f22ff57ba33635336aed36a85cdbdae8b31e1c2c3b14f4fc5b9  bsrgan-4x.bin" | sha256sum -c -
+          echo "d3d96b530f904e47bac38a776cd51152eb5f78e631fba83fea26356f5ada4acb  realsr-4x.bin" | sha256sum -c -
+          echo "abae1bc82587c487cb1d7832c5ac60fd5e799e4f6100ccbd65c813707cf7f5a0  realisticrescaler-4x.bin" | sha256sum -c -
+          echo "52b826f206dcb10a38925fa0dbb79782d12ecd95c2fb94845e757131c7b1ad83  pbrify-span-4x.bin" | sha256sum -c -
+
       - name: Build debug APK
         # O gradlew perde o bit de execução no envio via API do GitHub,
         # então dar chmod aqui (run #3 falhou com Permission denied, 126).
