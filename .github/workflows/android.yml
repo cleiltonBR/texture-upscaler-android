@@ -158,7 +158,7 @@ jobs:
           echo "35330ececcea33b6c397a72548e788d5d53becee4734c50b7fada36e89f10a86  realesrnet-x4plus.param" | sha256sum -c -
           echo "26bccfcc82d9e8260c0c6b0dffb34ab297982740882d1f33c6d423f70b562c40  realesrnet-x4plus.bin" | sha256sum -c -
 
-- name: Download detail models
+      - name: Download detail models
         run: |
           set -euo pipefail
           mkdir -p app/src/main/assets
