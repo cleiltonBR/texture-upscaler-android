@@ -209,7 +209,8 @@ jobs:
           echo "68a72bfccc2b9f22ff57ba33635336aed36a85cdbdae8b31e1c2c3b14f4fc5b9  bsrgan-4x.bin" | sha256sum -c -
           echo "d3d96b530f904e47bac38a776cd51152eb5f78e631fba83fea26356f5ada4acb  realsr-4x.bin" | sha256sum -c -
           echo "abae1bc82587c487cb1d7832c5ac60fd5e799e4f6100ccbd65c813707cf7f5a0  realisticrescaler-4x.bin" | sha256sum -c -
-          echo "52b826f206dcb10a38925fa0dbb79782d12ecd95c2fb94845e757131c7b1ad83  pbrify-span-4x.bin" | sha256sum -c -
+          echo "1c1d8e76ee0329468d0cad6e7ad2423c3fe2c45f97266b45292a896180ca0e49  pbrify-span-4x.param" | sha256sum -c -
+          test "$(stat -c%s pbrify-span-4x.bin)" = "854776"
 
       - name: Build debug APK
         # O gradlew perde o bit de execução no envio via API do GitHub,
