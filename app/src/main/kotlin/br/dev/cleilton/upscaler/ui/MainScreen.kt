@@ -96,6 +96,8 @@ fun MainScreen(
     onPairModelToggle: (UpscaleModel) -> Unit,
     outputFormat: OutputFormat,
     onOutputFormatChange: (OutputFormat) -> Unit,
+    onTogglePriority: (String) -> Unit,
+    onPriorityTreatmentChange: (Boolean) -> Unit,
     onUpscaleClick: () -> Unit,
     singleName: String?,
     singleOriginal: Bitmap?,
@@ -284,7 +286,9 @@ fun MainScreen(
                     },
                 )
                 Text(
-                    "Guia rápido: Recomendado = nitidez sem distorcer " +
+                    "Guia rápido: LSDIRplusC = mais realista de perto. " +
+                        "Superscale SP = detalhe de jogo. " +
+                        "Recomendado = nitidez sem distorcer " +
                         "(dois modelos combinados, dobro do tempo). " +
                         "Siax = textura de jogo. RealESRNet = mais fiel. " +
                         "Nomos8kSC = detalhe fotográfico. " +
@@ -294,8 +298,9 @@ fun MainScreen(
                 )
                 Text("2x usa sempre o modelo rápido (general-x4v3).")
                 Text(
-                    "Créditos: Real-ESRGAN (BSD-3-Clause); NMKD Siax " +
-                        "(WTFPL); Nomos8kSC e HFA2k de Phhofm (CC-BY-4.0); " +
+                    "Créditos: Real-ESRGAN (BSD-3-Clause); NMKD Siax e " +
+                        "Superscale SP (WTFPL); Nomos8kSC, HFA2k e " +
+                        "família LSDIR de Phhofm (CC-BY-4.0); " +
                         "UltraSharp e Remacri (CC-BY-NC-SA-4.0, uso não comercial).",
                 )
             }
@@ -421,6 +426,37 @@ fun MainScreen(
                 )
             }
         }
+        // Tratamento máximo opcional nas prioritárias (estrela).
+        item {
+            val priorityCount = batchState.items.count { it.priority }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    "Tratamento máximo nas prioritárias ★ " +
+                        "($priorityCount marcadas)",
+                    modifier = Modifier.weight(1f),
+                )
+                if (batchState.priorityTreatment) {
+                    Button(
+                        onClick = { onPriorityTreatmentChange(false) },
+                        enabled = !batchState.running,
+                    ) { Text("Ligado") }
+                } else {
+                    OutlinedButton(
+                        onClick = { onPriorityTreatmentChange(true) },
+                        enabled = !batchState.running,
+                    ) { Text("Desligado") }
+                }
+            }
+            Text(
+                "Opcional: marque ★ nas texturas mais visíveis (chão, " +
+                    "arma, personagem) e só elas usam o par combinado " +
+                    "escolhido, com mais qualidade e o dobro do tempo. " +
+                    "As demais vão no modelo normal do lote.",
+            )
+        }
         // Controles do lote.
         item {
             Row(
@@ -497,6 +533,17 @@ fun MainScreen(
             ) {
                 TextureThumbnail(item)
                 Spacer(Modifier.width(12.dp))
+                Text(
+                    if (item.priority) "★" else "☆",
+                    color = if (item.priority) {
+                        Color(0xFFFFC107)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier
+                        .clickable { onTogglePriority(item.relativePath) }
+                        .padding(8.dp),
+                )
                 Column(Modifier.weight(1f)) {
                     Text(item.relativePath)
                     Text(

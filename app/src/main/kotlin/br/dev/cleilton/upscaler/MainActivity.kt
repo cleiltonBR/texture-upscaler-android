@@ -258,6 +258,12 @@ class MainActivity : ComponentActivity() {
                 onOutputFormatChange = { format ->
                     BatchManager.setOutputFormat(this, format)
                 },
+                onTogglePriority = { path ->
+                    BatchManager.togglePriority(path)
+                },
+                onPriorityTreatmentChange = { enabled ->
+                    BatchManager.setPriorityTreatment(this, enabled)
+                },
                 onUpscaleClick = { runUpscale() },
                 singleName = singleName,
                 singleOriginal = singleOriginal,

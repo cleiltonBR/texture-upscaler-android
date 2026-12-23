@@ -35,6 +35,12 @@ data class BatchItem(
     val error: String? = null,
     val outputWidth: Int? = null,
     val outputHeight: Int? = null,
+    /**
+     * Textura prioritária (marcada pelo usuário na lista): as mais
+     * visíveis no jogo (chão, arma, personagem) recebem tratamento
+     * máximo opcional; as demais vão no modelo normal do lote.
+     */
+    val priority: Boolean = false,
 ) {
     /** Caminho da saída no formato escolhido: mesmo nome base. */
     fun outputRelativePathFor(format: OutputFormat): String =

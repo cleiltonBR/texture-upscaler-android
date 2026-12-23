@@ -46,6 +46,13 @@ data class BatchState(
     val lastItemName: String? = null,
     /** Formato do arquivo de saída (PNG ou DDS), escolhido na tela. */
     val outputFormat: OutputFormat = OutputFormat.PNG,
+    /**
+     * Tratamento máximo opcional nas texturas prioritárias: quando
+     * ligado, as marcadas com estrela são ampliadas com o par
+     * combinado escolhido; as demais, com a seleção normal do lote.
+     * Desligado (padrão), o lote inteiro usa a seleção normal.
+     */
+    val priorityTreatment: Boolean = false,
 )
 
 /**
@@ -66,6 +73,7 @@ object BatchManager {
     private const val KEY_INPUT = "input_tree_uri"
     private const val KEY_OUTPUT = "output_tree_uri"
     private const val KEY_FORMAT = "output_format_id"
+    private const val KEY_PRIORITY = "priority_treatment"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -104,6 +112,7 @@ object BatchManager {
                 outputFormat = OutputFormat.byId(
                     prefs.getString(KEY_FORMAT, null),
                 ),
+                priorityTreatment = prefs.getBoolean(KEY_PRIORITY, false),
                 inputUri = if (inputOk) input else null,
                 outputUri = if (outputOk) output else null,
                 inputLabel = if (inputOk) treeLabel(input) else "nenhuma pasta escolhida",
@@ -126,6 +135,32 @@ object BatchManager {
         // extensão do formato escolhido.
         if (_state.value.inputUri != null && !_state.value.running) {
             scan(context)
+        }
+    }
+
+    /** Marca/desmarca uma textura como prioritária (estrela na lista). */
+    fun togglePriority(relativePath: String) {
+        _state.update { state ->
+            state.copy(
+                items = state.items.map { item ->
+                    if (item.relativePath == relativePath) {
+                        item.copy(priority = !item.priority)
+                    } else {
+                        item
+                    }
+                },
+            )
+        }
+    }
+
+    /** Liga/desliga o tratamento máximo nas prioritárias e persiste. */
+    fun setPriorityTreatment(context: Context, enabled: Boolean) {
+        _state.update { it.copy(priorityTreatment = enabled) }
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_PRIORITY, enabled).apply()
+        } catch (e: Exception) {
+            // Sem persistir, a escolha vale só nesta sessão.
         }
     }
 
@@ -489,9 +524,27 @@ object BatchManager {
                     } else {
                         fileBytes
                     }
-                    val out4x = if (combined) {
-                        NcnnEngine.upscalePngCombined(context, bytes, totalRam)
+                    // Prioritária (estrela) com tratamento máximo
+                    // ligado: par combinado, mesmo se o lote estiver
+                    // em modelo único. É opcional, textura a textura.
+                    val itemCombined = combined ||
+                        (_state.value.priorityTreatment && item.priority &&
+                            scale == 4)
+                    val out4x = if (itemCombined) {
+                        NcnnEngine.upscalePngCombined(
+                            context, bytes, totalRam, combinedPair,
+                        )
                     } else {
+                        // O motor guarda um modelo por vez e o item
+                        // anterior pode ter sido combinado: recarrega
+                        // o modelo do lote antes de inferir.
+                        if (!NcnnEngine.loadModel(context, effectiveModel)) {
+                            throw IllegalStateException(
+                                NcnnEngine.lastError.ifBlank {
+                                    "falha ao carregar o modelo do lote"
+                                },
+                            )
+                        }
                         NcnnEngine.upscalePng(bytes, totalRam)
                     } ?: throw IllegalStateException(
                         NcnnEngine.lastError.ifBlank { "falha no upscale" },
