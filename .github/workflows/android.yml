@@ -191,8 +191,8 @@ jobs:
           curl -fL -o /tmp/pth/hdcube4compact.pth "https://raw.githubusercontent.com/Venomalia/HDcube/main/v4Compact/4xHDCube4Compact.pth"
           curl -fL -o /tmp/pth/bsrgan.pth "https://github.com/cszn/KAIR/releases/download/v1.0/BSRGAN.pth"
           curl -fL -o /tmp/pth/pbrify.pth "https://raw.githubusercontent.com/Kim2091/PBRify_Remix/main/Extras/Old_Models/4x-PBRify_UpscalerSPANV4.pth"
-          curl -fL -o /tmp/pth/realsr.pth "https://drive.google.com/uc?export=download&confirm=1&id=1w8QbCLM6g-MMVlIhRERtSXrP-Dh7cPhm"
-          curl -fL -o /tmp/pth/realisticrescaler.pth "https://drive.google.com/uc?export=download&confirm=1&id=1RcqRuygqR5AwMLCT0olLIqLobs4mBkIi"
+          curl -fL -o /tmp/pth/realsr.pth "https://drive.usercontent.google.com/download?id=1w8QbCLM6g-MMVlIhRERtSXrP-Dh7cPhm&export=download&confirm=t"
+          curl -fL -o /tmp/pth/realisticrescaler.pth "https://drive.usercontent.google.com/download?id=1RcqRuygqR5AwMLCT0olLIqLobs4mBkIi&export=download&confirm=t"
           python3 -m pip install --quiet numpy
           cd tools/convert-models
           python3 convert_ncnn.py /tmp/pth/hdcube3.pth ../../app/src/main/assets/hdcube3-4x.param ../../app/src/main/assets/hdcube3-4x.bin
